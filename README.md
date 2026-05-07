@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://upload.wikimedia.org/wikipedia/commons/d/dd/C2E2_2015_-_Rocket_Raccoon_%2816683662034%29.jpg" width="300" alt="Rocket Raccoon"/>
+<img src="rocketir_banner.png" alt="RocketIR"/>
 
 # RocketIR v1
 
