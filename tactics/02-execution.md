@@ -43,8 +43,8 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"bool": {"should": [
-          {"term": {"source_name": "PowerShell"}},
-          {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+          {"term": {"source_name.keyword": "PowerShell"}},
+          {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
         ], "minimum_should_match": 1}},
         {"terms": {"event_identifier": [400, 600, 4100]}},
         {"term": {"timestamp_desc": "Creation Time"}}
@@ -74,7 +74,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
         {"term": {"event_identifier": 4104}},
-        {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+        {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -101,7 +101,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
         {"term": {"event_identifier": 4104}},
-        {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+        {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -263,7 +263,7 @@ Indicates first-time use of a Sysinternals tool (PsExec, ProcDump, etc.) on a ho
     "bool": {
       "must": [
         {"term": {"data_type": "windows:registry:key_value"}},
-        {"wildcard": {"key_path": "*Software\\Sysinternals\\*"}},
+        {"wildcard": {"key_path.keyword": "*Software\\Sysinternals\\*"}},
         {"term": {"timestamp_desc": "Content Modification Time"}},
         {"match_phrase": {"message": "EulaAccepted"}}
       ],
@@ -291,8 +291,8 @@ Indicates first-time use of a Sysinternals tool (PsExec, ProcDump, etc.) on a ho
     "bool": {
       "must": [
         {"bool": {"should": [
-          {"term": {"source_name": "PowerShell"}},
-          {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+          {"term": {"source_name.keyword": "PowerShell"}},
+          {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
         ], "minimum_should_match": 1}},
         {"terms": {"event_identifier": [400, 600, 4100]}},
         {"match_phrase": {"message": "Start-Process"}}

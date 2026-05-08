@@ -34,7 +34,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"event_identifier": 4769}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"match_phrase": {"message": "Kerberos"}},
@@ -68,7 +68,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"event_identifier": 4768}},
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"bool": {"should": [
           {"match_phrase": {"message": "Pre-Authentication Type:\t0"}},
@@ -125,7 +125,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"event_identifier": 4625}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -162,7 +162,7 @@ Per-target focused (single user — substitute `{target_user}`):
       "must": [
         {"term": {"event_identifier": 4625}},
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"match_phrase": {"message": "Account Name:\t\t{target_user}"}}
       ],
       "filter": [

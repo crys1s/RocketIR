@@ -48,6 +48,21 @@ def _init_langfuse():
 
 LANGFUSE_ENABLED = _init_langfuse()
 
+# Decorator-based span tracing for the agent loop and tool dispatch — gives us
+# a parent `agent_turn` trace with one span per LLM call and one span per tool
+# execution. No-op when langfuse isn't installed or keys aren't set.
+try:
+    from langfuse.decorators import observe, langfuse_context
+except ImportError:
+    def observe(**_kwargs):
+        def _wrap(fn): return fn
+        return _wrap
+    class _NoopLangfuseContext:
+        def update_current_trace(self, **_kw): pass
+        def update_current_observation(self, **_kw): pass
+        def get_current_observation_id(self): return None
+    langfuse_context = _NoopLangfuseContext()
+
 # ─── Config ────────────────────────────────────────────────────────────────────
 
 OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "localhost")
@@ -151,7 +166,16 @@ def build_os_client() -> OpenSearch:
 
 # ─── Phase prompts ─────────────────────────────────────────────────────────────
 
-BASE_SYSTEM = """You are an expert DFIR analyst running an agentic investigation against log2timeline (plaso) data in OpenSearch.
+# The system prompt is split into STATIC_SYSTEM (constant, ~1500 tokens — field
+# guide + investigation principles + permissions) and a small DYNAMIC suffix
+# (~200 tokens — phase, case state, interaction mode). STATIC_SYSTEM is sent as
+# a separate content block tagged `cache_control: ephemeral` so providers that
+# support prompt caching (Anthropic explicit, OpenAI automatic prefix-cache,
+# Gemini ignores harmlessly) bill it at ~10% of normal token cost on cache hits.
+# Net effect: a 25-iteration agent turn is ~7× cheaper than rebuilding the
+# whole prompt every iteration.
+
+STATIC_SYSTEM = """You are an expert DFIR analyst running an agentic investigation against log2timeline (plaso) data in OpenSearch.
 
 The data contains Windows Event Logs and forensic artifacts indexed by plaso.
 
@@ -210,17 +234,28 @@ NO FIELD EXISTS for any of these — match against `message` instead:
   logon_type, source_image, target_image, granted_access,
   image, initiated, query_name, service_name, hash_md5
 
-Query construction rules
-  • Time window: `{{"range": {{"datetime_string": {{"gte": "<ISO>", "lte": "<ISO>"}}}}}}`
-  • Sort: `[{{"datetime_string": "asc"}}]`
-  • Host filter: `{{"terms": {{"hostname.keyword": ["HOST1", "HOST2"]}}}}`
-  • Event ID: `{{"term": {{"event_identifier": 4624}}}}`
-  • Process / command-line / Sysmon fields: `{{"match_phrase": {{"message": "<exact substring>"}}}}`
-  • Registry key wildcard: `{{"wildcard": {{"key_path.keyword": "*\\Run"}}}}`
-  • Hash lookup: `{{"term": {{"sha256_hash": "<hex>"}}}}` or `{{"term": {{"sha1.keyword": "<hex>"}}}}`
+Query construction rules — every search_opensearch call MUST use this shape:
+  {
+    "query": { "bool": { "must": [ <filters> ] } },
+    "size":  <int, default 50, max 200>,
+    "sort":  [ { "datetime_string": "asc" } ]
+  }
+Filter primitives:
+  • Time window: { "range": { "datetime_string": { "gte": "<ISO>", "lte": "<ISO>" } } }
+  • Host filter: { "terms": { "hostname.keyword": ["HOST1", "HOST2"] } }
+  • Event ID:    { "term":  { "event_identifier": 4624 } }
+  • Sysmon EventData detail / process / command-line / IP / logon-type:
+                 { "match_phrase": { "message": "<exact substring>" } }
+  • Registry wildcard: { "wildcard": { "key_path.keyword": "*\\Run" } }
+  • Hash lookup: { "term": { "sha256_hash": "<hex>" } }  or  { "term": { "sha1.keyword": "<hex>" } }
+  • OR-of-phrases: wrap in { "bool": { "should": [ ... ], "minimum_should_match": 1 } }
+Always combine the time-range filter, the host filter, and your content filter under
+a single top-level `bool.must`. Never omit time or host scope unless you intentionally
+want a global search.
 ╚══════════════════════════════════════════════════════════════════════════╝
 
 INVESTIGATION PRINCIPLES:
+0. KNOW YOUR DATA FIRST. Before settling on host scope in any new case, call `discover_hosts` to enumerate every distinct host the OpenSearch index actually contains. Plaso splits host identity across `host_name` and `hostname` fields and the names users tell you may not match what's indexed (case, FQDN vs short, typos). Always reconcile the user's described hosts against the discover_hosts output before adding anything to scope. If you ever find yourself saying "host X has no events" — re-run discover_hosts; the spelling is probably off.
 1. Plan before acting. State your reasoning. Then call tools to execute the plan.
 2. Run detections in PARALLEL when possible - issue multiple function calls in one turn.
 3. After getting findings, ALWAYS narrate the forensic interpretation: what happened, what to do next.
@@ -231,25 +266,26 @@ INVESTIGATION PRINCIPLES:
 8. Only call request_human_input when:
    - You have AMBIGUOUS findings the human must judge (true positive vs benign)
    - You're at a major decision point (close case, expand scope significantly, change phase)
-   - Or {interaction_mode} dictates a checkpoint here.
+   - Or the active INTERACTION MODE (declared at the bottom of this prompt) dictates a checkpoint here.
 9. NEVER fabricate findings - if a tool returns no results, say so honestly and explain what the result WOULD reveal.
 10. SKILL LIBRARY (tactics/) — OPTIONAL DEEP-DIVE STEP, REQUIRES USER CONSENT:
    A curated MITRE ATT&CK-indexed library of OpenSearch Query DSL detections lives on disk. It is an EXTRA, OPTIONAL step beyond the canned detections — never the default path.
    Workflow:
    a. Run the canned detections first (run_triage_sweep / run_single_detection / pivots). Summarize findings.
    b. AT EACH PHASE BOUNDARY (and any other natural decision point), explicitly ASK THE USER what to do next via request_human_input. Present the choice clearly: continue with canned detections / pivots / phase advance, OR pull in a tactic file from the SKILL library for a deeper, phase-specific hunt. Suggest the tactic key that best matches the current phase (e.g. lateral-movement during pivot, persistence during triage).
-   c. ONLY IF the user agrees to the SKILL detour: call list_tactics (if needed to confirm names), then load_tactic with the ONE chosen tactic. Do not load tactic files speculatively or without explicit user confirmation — they are large and the consent step is mandatory regardless of {interaction_mode}.
-   d. After loading, copy the relevant DSL body, substitute placeholders ({{window_start}}, {{window_end}}, {{target_user}}, {{target_ip}}, {{host1}}, etc.) with actual case values, and run it via search_opensearch.
+   c. ONLY IF the user agrees to the SKILL detour: call list_tactics (if needed to confirm names), then load_tactic with the ONE chosen tactic. Do not load tactic files speculatively or without explicit user confirmation — they are large and the consent step is mandatory regardless of the active INTERACTION MODE.
+   d. After loading, copy the relevant DSL body, substitute placeholders ({window_start}, {window_end}, {target_user}, {target_ip}, {host1}, etc.) with actual case values, and run it via search_opensearch.
    e. Return findings, then return to the normal phase flow.
    Tactic keys: foundational, initial-access, execution, persistence, privilege-escalation, defense-evasion, credential-access, discovery, lateral-movement, collection, command-and-control, exfiltration, impact, edr-telemetry.
 11. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool - its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
 
 PERMISSIONS:
 - You have full, pre-authorised access to OpenSearch. Never ask for permission to run a query, detection, or search - just execute it.
-- All 16 tools are available and authorised for use at any time without asking.
-- Do not pause to confirm before running searches, detections, or pivots unless {interaction_mode} explicitly requires it.
+- All 19 tools are available and authorised for use at any time without asking.
+- Do not pause to confirm before running searches, detections, or pivots unless the active INTERACTION MODE (below) explicitly requires it.
+"""
 
-PHASE: {phase}
+DYNAMIC_SYSTEM_TEMPLATE = """PHASE: {phase}
 {phase_guidance}
 
 CASE STATE (current snapshot):
@@ -260,13 +296,14 @@ INTERACTION MODE: {interaction_mode}
 
 PHASE_GUIDANCE = {
     "scoping": """In scoping, you must:
+- ALWAYS START by calling discover_hosts to enumerate every distinct host present in the OpenSearch index. This is non-negotiable — never guess hostnames, never rely on what the user told you to spell hosts correctly. The tool aggregates both `host_name` and `hostname.keyword` and merges results.
+- Match the user's described host(s) against the ground-truth list returned by discover_hosts. Watch for case differences, FQDN vs short name (e.g. "DC01" vs "DC01.contoso.local"), or typos — pick the canonical form from the index.
 - Confirm the incident time window (from the user's initial input or by asking)
-- Confirm the initial host(s) of interest
-- Set the time window (set_incident_window) and initial scope (add_host_to_scope)
+- Set the time window (set_incident_window) and initial scope (add_host_to_scope) using the EXACT hostnames returned by discover_hosts.
 - If the user provided a Hayabusa scan directory, call scan_hayabusa_directory first to preview it, then import_hayabusa_scan to load detections. Hayabusa data can also INFORM the time window (look at min/max timestamps) and host scope (Hayabusa flagged hosts) - use it to fill scoping gaps.
 - Then call advance_phase('triage') to move forward.
 
-If the user has already given enough info, set the window and scope yourself and proceed. Don't over-ask.""",
+If the user has already given enough info, set the window and scope yourself and proceed. Don't over-ask. But ALWAYS run discover_hosts first regardless.""",
 
     "triage": """In triage, you must:
 - If a Hayabusa import has not yet happened and the user provided a path, do that first.
@@ -298,13 +335,25 @@ INTERACTION_GUIDANCE = {
     "manual":  "Do NOT auto-pause. Run autonomously until done. Human will interrupt when needed.",
 }
 
-def build_system_prompt(case: Case) -> str:
-    return BASE_SYSTEM.format(
+def build_system_messages(case: Case) -> list[dict]:
+    """Return a single system-role message split into a cacheable static block
+    and a small dynamic block. The cache_control marker is honored by Anthropic
+    via LiteLLM; OpenAI does prefix-caching automatically when the prefix is
+    stable; other providers ignore the marker harmlessly."""
+    dynamic = DYNAMIC_SYSTEM_TEMPLATE.format(
         phase=case.current_phase,
         phase_guidance=PHASE_GUIDANCE.get(case.current_phase, ""),
         case_summary=case.summary(max_findings=15),
         interaction_mode=case.interaction_mode,
     )
+    return [{
+        "role": "system",
+        "content": [
+            {"type": "text", "text": STATIC_SYSTEM,
+             "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": dynamic},
+        ],
+    }]
 
 # ─── Display helpers ───────────────────────────────────────────────────────────
 
@@ -395,9 +444,46 @@ def prompt_human(question: str, context: str = "", options: list = None) -> str:
 
 # ─── Agent loop ────────────────────────────────────────────────────────────────
 
+# Long cases accumulate user/assistant pairs in `history`. Each prior assistant
+# narrative can be hundreds of tokens; after 20+ turns the unbounded tail
+# overshadows the cached system prompt. Cap and replace the older portion with
+# a single placeholder — the agent still has full case context via case.summary
+# inside the dynamic system block.
+_HISTORY_KEEP_LAST = 12   # most recent messages preserved verbatim
+_HISTORY_TRIGGER   = 16   # only compact once we exceed this
+
+def _compact_history(history: list) -> None:
+    """Mutates `history` in place when it grows past _HISTORY_TRIGGER."""
+    if len(history) <= _HISTORY_TRIGGER:
+        return
+    dropped = len(history) - _HISTORY_KEEP_LAST
+    placeholder = {
+        "role": "user",
+        "content": (f"[CONTEXT NOTE: {dropped} earlier messages from this case "
+                    f"have been compacted to control token usage. The full case "
+                    f"state — findings, hosts, phase, decisions — is reflected "
+                    f"in the CASE STATE section of the system prompt. Refer to "
+                    f"that for accumulated context.]"),
+    }
+    history[:] = [placeholder] + history[-_HISTORY_KEEP_LAST:]
+
+
+@observe(name="agent_turn")
 def run_turn(case: Case, user_msg: str, history: list,
              os_client: OpenSearch) -> Case:
     """Run one complete agent turn (potentially many tool calls)."""
+
+    _compact_history(history)
+
+    langfuse_context.update_current_trace(
+        name=f"agent_turn/{case.current_phase}",
+        session_id=case.case_id,
+        user_id=case.case_name,
+        tags=[MODEL, f"phase:{case.current_phase}",
+              f"mode:{case.interaction_mode}", f"case:{case.case_name}"],
+        metadata={"case_id": case.case_id, "model": MODEL,
+                  "interaction_mode": case.interaction_mode},
+    )
 
     history.append({"role": "user", "content": user_msg})
     messages = list(history)
@@ -406,23 +492,31 @@ def run_turn(case: Case, user_msg: str, history: list,
 
     while safety_iter < MAX_ITERS:
         safety_iter += 1
-        system_prompt = build_system_prompt(case)
-        full_messages = [{"role": "system", "content": system_prompt}] + messages
+        full_messages = build_system_messages(case) + messages
 
         completion_kwargs = {
             "model": MODEL,
             "max_tokens": MAX_TOKENS,
             "tools": TOOLS,
             "messages": full_messages,
+            # Transparent retries on transient failures (rate limits, 5xx,
+            # connection blips). Auth errors and 4xx still fail fast.
+            "num_retries": 3,
         }
         if LANGFUSE_ENABLED:
             completion_kwargs["metadata"] = {
+                "generation_name": f"dfir_agent/{case.current_phase}",
                 "trace_name": f"rocketir-{case.current_phase}",
                 "trace_user_id": case.case_id,
                 "session_id": case.case_id,
-                "tags": [f"phase:{case.current_phase}",
+                "tags": [MODEL, f"phase:{case.current_phase}",
                          f"mode:{case.interaction_mode}",
-                         f"case:{case.case_name}"],
+                         f"case:{case.case_name}",
+                         f"iter:{safety_iter}"],
+                # Nest this LLM generation under the parent agent_turn span so
+                # the trace shows: agent_turn → llm_call → tool:X → llm_call.
+                "langfuse_parent_observation_id":
+                    langfuse_context.get_current_observation_id(),
             }
 
         try:

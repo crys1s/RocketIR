@@ -44,7 +44,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"event_identifier": 4720}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -71,7 +71,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"terms": {"event_identifier": [4720, 4722, 4726]}}
       ],
       "filter": [
@@ -99,7 +99,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Service Control Manager"}},
+        {"term": {"source_name.keyword": "Service Control Manager"}},
         {"term": {"event_identifier": 7045}},
         {"prefix": {"timestamp_desc": "Creat"}}
       ],
@@ -127,7 +127,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Service Control Manager"}},
+        {"term": {"source_name.keyword": "Service Control Manager"}},
         {"term": {"event_identifier": 7045}},
         {"prefix": {"timestamp_desc": "Creat"}},
         {"bool": {"should": [
@@ -244,7 +244,7 @@ By specific task name (substitute `{task_name}`):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-TaskScheduler"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TaskScheduler"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"terms": {"event_identifier": [
           100, 101, 102, 103, 106, 107, 108, 110, 111, 118, 119,
@@ -271,7 +271,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-TaskScheduler"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TaskScheduler"}},
         {"terms": {"event_identifier": [106, 129, 141]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -298,7 +298,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
   "query": {
     "bool": {
       "must": [
-        {"wildcard": {"key_path": "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\*"}},
+        {"wildcard": {"key_path.keyword": "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks\\*"}},
         {"match_phrase": {"message": "Author"}}
       ],
       "filter": [
@@ -325,7 +325,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-TaskScheduler"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TaskScheduler"}},
         {"term": {"event_identifier": 200}}
       ],
       "filter": [
@@ -352,7 +352,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-TaskScheduler"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TaskScheduler"}},
         {"term": {"event_identifier": 200}},
         {"match_phrase": {"message": "powershell"}}
       ],
@@ -379,7 +379,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Shell-Core"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Shell-Core"}},
         {"term": {"event_identifier": 9707}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -406,7 +406,7 @@ Focused on registration (106) / process creation (129) / deletion (141):
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Shell-Core"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Shell-Core"}},
         {"term": {"event_identifier": 9707}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"bool": {"should": [

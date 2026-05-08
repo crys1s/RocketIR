@@ -14,6 +14,51 @@ from case_state import Case, save_case
 from detections import ALL_DETECTIONS, run_all_detections
 from hayabusa import import_hayabusa_to_case, scan_directory as hayabusa_scan_directory
 
+# Langfuse decorator-based span tracing (no-op when langfuse is not installed
+# or when LANGFUSE_PUBLIC_KEY/SECRET_KEY are not set in the environment).
+try:
+    from langfuse.decorators import observe, langfuse_context
+except ImportError:
+    def observe(**_kwargs):
+        def _wrap(fn): return fn
+        return _wrap
+    class _NoopLangfuseContext:
+        def update_current_observation(self, **_kw): pass
+    langfuse_context = _NoopLangfuseContext()
+
+
+# ───────────────────────── Helpers ─────────────────────────
+
+# Plaso `_source` dicts can carry `xml_string`, `strings`, and full `message`
+# bodies — routinely 200–800 tokens per hit. The model rarely needs the raw XML
+# or every field. Slim each hit to the high-signal fields and truncate the
+# message. Cuts tool-result tokens ~3–5×.
+_HIT_KEEP_FIELDS = (
+    "datetime_string", "timestamp_desc",
+    "hostname", "host_name", "username", "user_sid",
+    "event_identifier", "source_name", "data_type", "parser",
+    "executable", "command_line_arguments",
+    "filename", "path", "full_path", "relative_path",
+    "key_path", "value_name",
+    "sha1", "sha256_hash", "imphash", "file_size",
+)
+_MESSAGE_MAX_CHARS = 500
+
+
+def _slim_hit(hit: dict) -> dict:
+    """Reduce one OpenSearch hit to a model-friendly subset of fields."""
+    src = hit.get("_source", hit) if isinstance(hit, dict) else {}
+    out: dict = {}
+    for f in _HIT_KEEP_FIELDS:
+        v = src.get(f)
+        if v not in (None, "", []):
+            out[f] = v
+    msg = src.get("message")
+    if msg:
+        out["message"] = msg if len(msg) <= _MESSAGE_MAX_CHARS \
+            else msg[:_MESSAGE_MAX_CHARS - 3] + "..."
+    return out
+
 
 # ───────────────────────── Tool implementations ─────────────────────────
 
@@ -23,6 +68,46 @@ def tool_set_incident_window(case: Case, start: str, end: str | None = None) -> 
     case.log(f"Incident window set: {start} → {end or 'now'}")
     save_case(case)
     return {"status": "ok", "window_start": start, "window_end": end}
+
+
+def tool_discover_hosts(case: Case, client: OpenSearch | None, index: str,
+                        size: int = 1000) -> dict:
+    """Aggregate every distinct host present in the index. Plaso splits host
+    identity across two fields — `host_name` (keyword, populated by most
+    Windows event parsers) and `hostname` (text+keyword, populated by some
+    artifacts). This tool aggregates BOTH and merges, so the agent always
+    sees the full, ground-truth list of hosts before settling on scope."""
+    if client is None:
+        return {"status": "demo_mode",
+                "note": "Would aggregate host_name + hostname.keyword across index."}
+
+    body = {
+        "size": 0,
+        "aggs": {
+            "by_host_name": {"terms": {"field": "host_name",       "size": size}},
+            "by_hostname":  {"terms": {"field": "hostname.keyword", "size": size}},
+        },
+    }
+    try:
+        resp = client.search(index=index, body=body)
+        merged: dict[str, int] = {}
+        for agg_key in ("by_host_name", "by_hostname"):
+            for b in resp.get("aggregations", {}).get(agg_key, {}).get("buckets", []):
+                key = b["key"]
+                merged[key] = merged.get(key, 0) + b["doc_count"]
+        ranked = sorted(merged.items(), key=lambda kv: -kv[1])
+        case.log(f"discover_hosts: index={index}, found {len(ranked)} distinct hosts")
+        return {
+            "status": "ok",
+            "index": index,
+            "total_hosts": len(ranked),
+            "hosts": [{"hostname": h, "event_count": n} for h, n in ranked],
+            "note": ("Plaso populates `host_name` (most Windows EVTX parsers) "
+                     "and `hostname` (some artifacts) inconsistently — both "
+                     "are aggregated and merged here."),
+        }
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
 
 
 def tool_add_host_to_scope(case: Case, hostname: str, reason: str) -> dict:
@@ -168,7 +253,7 @@ def tool_pivot_to_user(case: Case, client: OpenSearch | None, index: str,
             "top_event_ids": [b["key"] for b in resp.get("aggregations", {}).get("by_event_id", {}).get("buckets", [])],
             "top_executables": [b["key"] for b in resp.get("aggregations", {}).get("by_executable", {}).get("buckets", [])],
             "top_data_types":  [b["key"] for b in resp.get("aggregations", {}).get("by_data_type", {}).get("buckets", [])],
-            "sample_events": [h["_source"] for h in resp["hits"]["hits"][:10]],
+            "sample_events": [_slim_hit(h) for h in resp["hits"]["hits"][:10]],
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -257,28 +342,49 @@ def tool_search_ioc(case: Case, client: OpenSearch | None, index: str,
             "ioc_type": ioc_type,
             "total_matches": resp["hits"]["total"]["value"],
             "hosts_with_match": hosts_seen,
-            "sample_events": [h["_source"] for h in resp["hits"]["hits"][:10]],
+            "sample_events": [_slim_hit(h) for h in resp["hits"]["hits"][:10]],
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 
+_SEARCH_SIZE_CAP = 200          # absolute upper bound on `size` we'll send
+_SEARCH_HITS_RETURNED = 30      # of those, how many we slim and return to the LLM
+
+
 def tool_search_opensearch(case: Case, client: OpenSearch | None, index: str,
                            query: dict, purpose: str = "") -> dict:
-    """Raw DSL passthrough."""
+    """Raw DSL passthrough. Hits are slimmed via _slim_hit to keep tool
+    results compact — the model gets the high-signal fields plus the first
+    500 chars of `message`, not the full plaso _source with xml_string. The
+    requested `size` is capped at _SEARCH_SIZE_CAP to prevent accidental
+    token blowups on bad model output."""
     case.log(f"Custom OpenSearch query: {purpose or '(no purpose given)'}")
+
+    # Defensive size cap — protect against the model writing size:10000.
+    requested_size = query.get("size", 50) if isinstance(query, dict) else 50
+    capped_note = None
+    if isinstance(query, dict) and requested_size > _SEARCH_SIZE_CAP:
+        query = {**query, "size": _SEARCH_SIZE_CAP}
+        capped_note = (f"size {requested_size} exceeded cap; "
+                       f"reduced to {_SEARCH_SIZE_CAP}")
+
     if client is None:
         save_case(case)
-        return {"status": "demo_mode", "query": query}
+        return {"status": "demo_mode", "query": query,
+                **({"note": capped_note} if capped_note else {})}
     try:
         resp = client.search(index=index, body=query)
         save_case(case)
-        return {
+        result = {
             "status": "ok",
             "total": resp["hits"]["total"]["value"],
-            "hits": [h["_source"] for h in resp["hits"]["hits"][:30]],
+            "hits": [_slim_hit(h) for h in resp["hits"]["hits"][:_SEARCH_HITS_RETURNED]],
             "aggregations": resp.get("aggregations", {}),
         }
+        if capped_note:
+            result["note"] = capped_note
+        return result
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
@@ -423,11 +529,37 @@ def tool_list_tactics() -> dict:
     return {"status": "ok", "tactics": catalogue, "directory": str(_TACTICS_DIR)}
 
 
-def tool_load_tactic(case: Case, tactic: str, user_consent_note: str = "") -> dict:
-    """Load a single tactic file from the SKILL library after the user has
-    consented to a SKILL detour. The agent must obtain consent via
-    request_human_input first; user_consent_note records that consent in the
-    case log for auditability."""
+import re as _re
+
+
+def _split_tactic_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split a tactic markdown file at `## ` boundaries.
+
+    Returns (preamble, [(heading, body), ...]) where each body includes its
+    own `## heading` line so the model can copy a section verbatim."""
+    parts = _re.split(r'(?m)^(?=##\s+)', text)
+    preamble = parts[0] if parts and not parts[0].startswith("##") else ""
+    sections: list[tuple[str, str]] = []
+    for part in parts[1:] if preamble else parts:
+        first_line = part.splitlines()[0] if part else ""
+        heading = first_line.lstrip("# ").strip()
+        sections.append((heading, part.rstrip()))
+    return preamble, sections
+
+
+def tool_load_tactic(case: Case, tactic: str, user_consent_note: str = "",
+                     section: str | None = None) -> dict:
+    """Load a tactic from the SKILL library after the user has consented to a
+    SKILL detour. The agent must obtain consent via request_human_input first;
+    user_consent_note records that consent in the case log for auditability.
+
+    Default behavior (no `section`): returns the table-of-contents — the list
+    of detection-section headings inside the file plus the preamble — so the
+    model can pick the ONE detection it actually needs.
+
+    With `section`: returns just that section's body. Match is by leading
+    detection number (`"18"`, `"45"`) or case-insensitive substring of the
+    heading (`"LNK"`, `"powershell scriptblock"`)."""
     fname = _TACTIC_FILES.get(tactic)
     if not fname:
         return {"status": "error",
@@ -441,11 +573,52 @@ def tool_load_tactic(case: Case, tactic: str, user_consent_note: str = "") -> di
                            "First call request_human_input to ask whether to pull "
                            "in the SKILL library, then pass the user's reply as "
                            "user_consent_note."}
-    case.log(f"SKILL detour: loaded tactic '{tactic}'. User consent: {user_consent_note}")
+
+    text = p.read_text(encoding="utf-8")
+    preamble, sections = _split_tactic_sections(text)
+
+    if section:
+        # Number prefix match: "18" → "## 18. ..."
+        section_str = str(section).strip()
+        match = None
+        if _re.fullmatch(r"\d+", section_str):
+            num_re = _re.compile(rf"^##\s+{section_str}\.\s")
+            match = next(((h, b) for h, b in sections if num_re.match(b)), None)
+        if match is None:
+            needle = section_str.lower()
+            match = next(((h, b) for h, b in sections if needle in h.lower()), None)
+        if match is None:
+            return {"status": "error",
+                    "message": f"Section '{section}' not found in {fname}. "
+                               f"Call load_tactic without `section` to see the TOC.",
+                    "available_headings": [h for h, _ in sections]}
+
+        heading, body = match
+        case.log(f"SKILL detour: loaded tactic '{tactic}' section "
+                 f"'{heading}'. User consent: {user_consent_note}")
+        save_case(case)
+        return {"status": "ok", "tactic": tactic, "file": fname,
+                "section": heading,
+                "consent_recorded": user_consent_note,
+                "content": body}
+
+    # No section — return TOC + preamble. Cheap (~1-2k tokens vs ~7-15k full).
+    case.log(f"SKILL detour: opened tactic '{tactic}' (TOC only). "
+             f"User consent: {user_consent_note}")
     save_case(case)
-    return {"status": "ok", "tactic": tactic, "file": fname,
-            "consent_recorded": user_consent_note,
-            "content": p.read_text(encoding="utf-8")}
+    return {
+        "status": "ok",
+        "tactic": tactic,
+        "file": fname,
+        "mode": "toc",
+        "consent_recorded": user_consent_note,
+        "preamble": preamble.strip(),
+        "section_count": len(sections),
+        "headings": [h for h, _ in sections],
+        "next_step": ("Call load_tactic again with the same `tactic` and "
+                      "`user_consent_note`, plus `section=<number>` or "
+                      "`section=<keyword>` to fetch the ONE detection you need."),
+    }
 
 
 # ───────────────────────── Tool schemas for Claude ─────────────────────────
@@ -461,6 +634,29 @@ TOOLS = [
                 "end":   {"type": "string", "description": "End datetime (optional, defaults to now)"},
             },
             "required": ["start"],
+        },
+    },
+    {
+        "name": "discover_hosts",
+        "description": (
+            "MANDATORY FIRST STEP in scoping. Aggregates every distinct host "
+            "present in the OpenSearch index by querying `host_name` and "
+            "`hostname.keyword` together and merging. Use this BEFORE setting "
+            "scope so you know the ground-truth host list — never guess at "
+            "hostnames or rely on the user's memory. Returns hosts ranked by "
+            "event count; pick the hosts in the user's incident description "
+            "from this authoritative list and add them with add_host_to_scope. "
+            "Re-run if the user mentions a host you don't see in the list "
+            "(case mismatch, FQDN vs short name, etc.)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "size": {
+                    "type": "integer",
+                    "description": "Max number of distinct hosts to return (default 1000).",
+                },
+            },
         },
     },
     {
@@ -577,19 +773,27 @@ TOOLS = [
         "name": "search_opensearch",
         "description": (
             "Run a custom OpenSearch DSL query when no detection covers the need. "
-            "The `query` argument is the FULL request body passed to _search "
-            "(must include a top-level `query` clause; may also include `size`, "
-            "`sort`, `aggs`). The index is plaso/log2timeline output — see the "
-            "system prompt's FIELD GUIDE for the actual field names. Common "
-            "pitfalls: there is NO `datetime`, `process_name`, `command_line`, "
-            "`file_path`, `registry_key`, `source_address`, `logon_type`, "
-            "`source_short`, `hash_sha1`, `hash_md5`, `target_image`, or "
-            "`destination_ip` field. Use `datetime_string` for time range and "
-            "sort, `event_identifier` (long) for event IDs, `hostname.keyword` / "
-            "`username.keyword` for term filters, `key_path` for registry keys, "
-            "`sha1` / `sha256_hash` for hashes, and `match_phrase` against "
-            "`message` for everything else (process names, command lines, IPs, "
-            "logon types, Sysmon EventData fields, etc.)."
+            "REQUIRED: you MUST supply both `query` (the DSL body) AND `purpose`. "
+            "The `query` value is the FULL request body passed to _search — it must "
+            "contain a top-level `query` clause and may include `size`, `sort`, `aggs`. "
+            "NEVER call this tool with only `purpose` and no `query` — that will error. "
+            "\n\nEXAMPLE — search for DCShadow / replication indicators on two hosts:\n"
+            '{"query": {"bool": {"must": ['
+            '{"range": {"datetime_string": {"gte": "2020-09-18T00:00:00Z", "lte": "2020-09-19T23:59:59Z"}}}, '
+            '{"terms": {"hostname.keyword": ["WIN-E0PO207ERMD", "CITADEL-DC01.C137.local"]}}, '
+            '{"bool": {"should": ['
+            '{"match_phrase": {"message": "drsuapi"}}, '
+            '{"match_phrase": {"message": "ntds"}}, '
+            '{"match_phrase": {"message": "replication"}}], '
+            '"minimum_should_match": 1}}]}}, '
+            '"size": 50, "sort": [{"datetime_string": "asc"}]}\n\n'
+            "Field guide: use `datetime_string` for time range/sort; `event_identifier` "
+            "(long) for event IDs; `hostname.keyword` / `username.keyword` for term "
+            "filters; `key_path.keyword` for registry; `sha1.keyword` / `sha256_hash` "
+            "for hashes; `match_phrase` against `message` for process names, command "
+            "lines, IPs, logon types, and all Sysmon EventData fields. "
+            "There is NO `datetime`, `process_name`, `command_line`, `source_address`, "
+            "`destination_ip`, `logon_type`, `target_image`, `hash_md5`, or `hash_sha1` field."
         ),
         "input_schema": {
             "type": "object",
@@ -675,7 +879,18 @@ TOOLS = [
     },
     {
         "name": "load_tactic",
-        "description": "OPTIONAL DEEP-DIVE STEP. Load one tactic file from the SKILL library (tactics/) — only after the user has explicitly agreed to a SKILL detour via request_human_input. Returns the full markdown for one MITRE ATT&CK tactic with ready-to-use OpenSearch DSL bodies. Pick the tactic matching the analyst's question, copy a detection body, substitute placeholders, run via search_opensearch. Load ONE tactic at a time. Do not call this without prior user consent in the conversation; the canned detections are the default path.",
+        "description": (
+            "OPTIONAL DEEP-DIVE STEP. Load detections from the SKILL library "
+            "(tactics/) — only after the user has explicitly agreed via "
+            "request_human_input. Two-step pattern to keep tokens bounded:\n"
+            "  1. First call: omit `section`. Returns the table-of-contents "
+            "for the chosen tactic (preamble + heading list, ~1-2k tokens).\n"
+            "  2. Second call: pass `section=<number>` or `section=<keyword>` "
+            "to fetch ONE detection's body. Copy the DSL, substitute "
+            "placeholders, run via search_opensearch.\n"
+            "Do NOT load multiple sections speculatively. The canned "
+            "detections remain the default path — this is for targeted hunts."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -688,6 +903,10 @@ TOOLS = [
                     "type": "string",
                     "description": "Brief note recording that the user agreed to the SKILL detour (e.g. quote/paraphrase of the user's reply to the request_human_input checkpoint). Required to make the consent auditable in the case log.",
                 },
+                "section": {
+                    "type": "string",
+                    "description": "Optional. Detection number (e.g. '18') or substring of the heading (e.g. 'LNK', 'PowerShell ScriptBlock'). Omit on the first call to get the TOC; supply on the second call to fetch one detection body.",
+                },
             },
             "required": ["tactic", "user_consent_note"],
         },
@@ -697,10 +916,56 @@ TOOLS = [
 
 # ───────────────────────── Dispatcher ─────────────────────────
 
+@observe(name="tool")
 def dispatch(name: str, inputs: dict, case: Case,
              client: OpenSearch | None, index: str) -> dict:
+    langfuse_context.update_current_observation(
+        name=f"tool:{name}",
+        input={"tool": name, "inputs": inputs,
+               "case_phase": case.current_phase, "case_id": case.case_id},
+    )
+
+    # Pre-call validation — return actionable structured errors instead of
+    # letting the LLM see a raw Python TypeError on a missing required arg.
+    _required: dict[str, list[str]] = {
+        "search_opensearch":      ["query"],
+        "set_incident_window":    ["start"],
+        "add_host_to_scope":      ["hostname", "reason"],
+        "record_finding":         ["timestamp", "hostname", "detection_type",
+                                   "severity", "confidence", "title", "description"],
+        "update_finding_status":  ["finding_id", "status"],
+        "pivot_to_user":          ["username", "reason"],
+        "pivot_to_host":          ["hostname", "reason"],
+        "advance_phase":          ["new_phase"],
+        "import_hayabusa_scan":   ["directory"],
+        "scan_hayabusa_directory":["directory"],
+        "run_single_detection":   ["detection"],
+        "search_ioc":             ["ioc_value"],
+        "request_human_input":    ["question"],
+        "load_tactic":            ["tactic", "user_consent_note"],
+    }
+    missing = [arg for arg in _required.get(name, []) if arg not in inputs]
+    if missing:
+        hint = ""
+        if name == "search_opensearch":
+            hint = (
+                " You must supply a `query` key containing the full OpenSearch DSL body. "
+                'Example: {"query": {"bool": {"must": ['
+                '{"range": {"datetime_string": {"gte": "...", "lte": "..."}}}, '
+                '{"match_phrase": {"message": "drsuapi"}}]}}, '
+                '"size": 50, "sort": [{"datetime_string": "asc"}]}'
+            )
+        result = {
+            "status": "error",
+            "missing_arguments": missing,
+            "message": f"Tool '{name}' called without required argument(s): {missing}.{hint}",
+        }
+        langfuse_context.update_current_observation(output=result)
+        return result
+
     table: dict[str, Callable] = {
         "set_incident_window":   lambda: tool_set_incident_window(case, **inputs),
+        "discover_hosts":        lambda: tool_discover_hosts(case, client, index, **inputs),
         "add_host_to_scope":     lambda: tool_add_host_to_scope(case, **inputs),
         "run_triage_sweep":      lambda: tool_run_triage_sweep(case, client, index, **inputs),
         "run_single_detection":  lambda: tool_run_single_detection(case, client, index, **inputs),
@@ -721,15 +986,24 @@ def dispatch(name: str, inputs: dict, case: Case,
     }
     fn = table.get(name)
     if not fn:
-        return {"error": f"Unknown tool: {name}"}
-    return fn()
+        result = {"error": f"Unknown tool: {name}"}
+        langfuse_context.update_current_observation(output=result)
+        return result
+
+    result = fn()
+    langfuse_context.update_current_observation(output=result)
+    return result
 
 
 # ───────────────────────── OpenAI schema converter ─────────────────────────
 
 def tools_for_openai() -> list:
-    """Convert Anthropic tool schemas to OpenAI function-calling format."""
-    return [
+    """Convert Anthropic tool schemas to OpenAI function-calling format.
+    The last tool carries `cache_control: ephemeral` so the entire tools array
+    is cached as a single block by Anthropic (LiteLLM forwards the marker;
+    OpenAI/Gemini ignore it harmlessly). Saves ~1.5–2k tokens per call once
+    the cache is warm."""
+    converted = [
         {
             "type": "function",
             "function": {
@@ -740,3 +1014,6 @@ def tools_for_openai() -> list:
         }
         for tool in TOOLS
     ]
+    if converted:
+        converted[-1]["cache_control"] = {"type": "ephemeral"}
+    return converted

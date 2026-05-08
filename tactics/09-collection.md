@@ -74,8 +74,8 @@ Hunts for `.7z`, `.rar`, `.zip`, `.partN` files written to disk via MFT/filestat
     "bool": {
       "must": [
         {"bool": {"should": [
-          {"term": {"source_name": "PowerShell"}},
-          {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+          {"term": {"source_name.keyword": "PowerShell"}},
+          {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
         ], "minimum_should_match": 1}},
         {"match_phrase": {"message": "Compress-Archive"}}
       ],
@@ -107,14 +107,14 @@ Hunts for `.7z`, `.rar`, `.zip`, `.partN` files written to disk via MFT/filestat
       "should": [
         {"bool": {"must": [
           {"bool": {"should": [
-            {"term": {"source_name": "PowerShell"}},
-            {"term": {"source_name": "Microsoft-Windows-PowerShell"}}
+            {"term": {"source_name.keyword": "PowerShell"}},
+            {"term": {"source_name.keyword": "Microsoft-Windows-PowerShell"}}
           ], "minimum_should_match": 1}},
           {"match_phrase": {"message": "Compress-Archive"}}
         ]}},
         {"bool": {"must": [
           {"term": {"data_type": "windows:registry:key_value"}},
-          {"wildcard": {"key_path": "*SOFTWARE\\7-Zip\\Compression*"}},
+          {"wildcard": {"key_path.keyword": "*SOFTWARE\\7-Zip\\Compression*"}},
           {"bool": {"should": [
             {"match_phrase": {"values": "CopyHistory"}},
             {"match_phrase": {"values": "FolderHistory"}},
@@ -124,13 +124,13 @@ Hunts for `.7z`, `.rar`, `.zip`, `.partN` files written to disk via MFT/filestat
         ]}},
         {"bool": {"must": [
           {"term": {"data_type": "winrar:history"}},
-          {"term": {"key_path": "HKEY_CURRENT_USER\\SOFTWARE\\WinRAR\\ArcHistory"}}
+          {"term": {"key_path.keyword": "HKEY_CURRENT_USER\\SOFTWARE\\WinRAR\\ArcHistory"}}
         ]}},
         {"bool": {"must": [
           {"term": {"data_type": "winrar:history"}},
-          {"term": {"key_path": "HKEY_CURRENT_USER\\SOFTWARE\\WinRAR\\ArcName"}}
+          {"term": {"key_path.keyword": "HKEY_CURRENT_USER\\SOFTWARE\\WinRAR\\ArcName"}}
         ]}},
-        {"term": {"key_path": "HKEY_CURRENT_USER\\Software\\Nico Mak Computing\\WinZip\\mru\\archives"}}
+        {"term": {"key_path.keyword": "HKEY_CURRENT_USER\\Software\\Nico Mak Computing\\WinZip\\mru\\archives"}}
       ],
       "minimum_should_match": 1
     }
@@ -179,7 +179,7 @@ Hunts for `.7z`, `.rar`, `.zip`, `.partN` files written to disk via MFT/filestat
     "bool": {
       "must": [
         {"term": {"data_type": "windows:registry:key_value"}},
-        {"wildcard": {"key_path": "*SOFTWARE\\7-Zip\\*"}},
+        {"wildcard": {"key_path.keyword": "*SOFTWARE\\7-Zip\\*"}},
         {"bool": {"should": [
           {"match_phrase": {"values": "CopyHistory"}},
           {"match_phrase": {"values": "FolderHistory"}},
@@ -210,7 +210,7 @@ Hunts for `.7z`, `.rar`, `.zip`, `.partN` files written to disk via MFT/filestat
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "EmailCrawler"}},
+        {"term": {"source_name.keyword": "EmailCrawler"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"match_phrase": {"message": "Total"}}
       ],

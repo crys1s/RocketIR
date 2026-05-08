@@ -37,7 +37,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:registry:key_value"}},
-        {"term": {"key_path": "HKEY_LOCAL_MACHINE\\Software\\ATERA Networks\\AlphaAgent"}}
+        {"term": {"key_path.keyword": "HKEY_LOCAL_MACHINE\\Software\\ATERA Networks\\AlphaAgent"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -73,7 +73,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "size": 0,
   "aggs": {
     "per_day": {
-      "date_histogram": {"field": "datetime_string", "calendar_interval": "1d"},
+      "date_histogram": {"field": "datetime_timestamp", "fixed_interval": "1d"},
       "aggs": {
         "by_app": {
           "terms": {"field": "application.keyword", "size": 100, "min_doc_count": 21},
@@ -101,7 +101,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Splashtop Streamer"}},
+        {"term": {"source_name.keyword": "Splashtop Streamer"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"term": {"event_identifier": 1101}}
       ],
@@ -128,7 +128,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Splashtop Streamer"}},
+        {"term": {"source_name.keyword": "Splashtop Streamer"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"terms": {"event_identifier": [1000, 1001]}}
       ],
@@ -195,8 +195,8 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"data_type": "windows:registry:key_value"}},
         {"bool": {"should": [
-          {"term": {"key_path": "HKEY_CURRENT_USER\\Software\\Classes\\Software\\Open Source\\Mesh Agent"}},
-          {"term": {"key_path": "HKEY_LOCAL_MACHINE\\Software\\Open Source\\Mesh Agent"}}
+          {"term": {"key_path.keyword": "HKEY_CURRENT_USER\\Software\\Classes\\Software\\Open Source\\Mesh Agent"}},
+          {"term": {"key_path.keyword": "HKEY_LOCAL_MACHINE\\Software\\Open Source\\Mesh Agent"}}
         ], "minimum_should_match": 1}}
       ],
       "filter": [

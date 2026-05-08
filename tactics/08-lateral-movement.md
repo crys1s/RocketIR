@@ -42,7 +42,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"event_identifier": 4624}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -64,7 +64,7 @@ Aggregated by user / logon type for triage:
     "bool": {
       "must": [
         {"term": {"event_identifier": 4624}},
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}}
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -168,7 +168,7 @@ OpenSearch can't natively join. Pull both event populations in time-order and co
         {"bool": {"must": [
           {"term": {"event_identifier": 7045}},
           {"term": {"data_type": "windows:evtx:record"}},
-          {"term": {"source_name": "Service Control Manager"}},
+          {"term": {"source_name.keyword": "Service Control Manager"}},
           {"prefix": {"timestamp_desc": "Creat"}},
           {"bool": {"should": [
             {"match_phrase": {"message": "ADMIN$"}},
@@ -212,7 +212,7 @@ OpenSearch can't natively join. Pull both event populations in time-order and co
     "bool": {
       "must": [
         {"terms": {"event_identifier": [21, 23, 24, 25, 140]}},
-        {"term": {"source_name": "Microsoft-Windows-TerminalServices-LocalSessionManager"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TerminalServices-LocalSessionManager"}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
       "filter": [
@@ -241,7 +241,7 @@ OpenSearch returns both events; correlation by SessionID extracted from `xml_str
     "bool": {
       "must": [
         {"terms": {"event_identifier": [21, 24, 25]}},
-        {"term": {"source_name": "Microsoft-Windows-TerminalServices-LocalSessionManager"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TerminalServices-LocalSessionManager"}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
       "filter": [
@@ -268,7 +268,7 @@ OpenSearch returns both events; correlation by SessionID extracted from `xml_str
     "bool": {
       "must": [
         {"term": {"data_type": "windows:registry:mstsc:connection"}},
-        {"wildcard": {"key_path": "HKEY_CURRENT_USER\\Software\\Microsoft\\Terminal Server Client\\Servers\\*"}}
+        {"wildcard": {"key_path.keyword": "HKEY_CURRENT_USER\\Software\\Microsoft\\Terminal Server Client\\Servers\\*"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -294,7 +294,7 @@ OpenSearch returns both events; correlation by SessionID extracted from `xml_str
     "bool": {
       "must": [
         {"term": {"event_identifier": 1024}},
-        {"term": {"source_name": "Microsoft-Windows-TerminalServices-ClientActiveXCore"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-TerminalServices-ClientActiveXCore"}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
       "filter": [
@@ -321,7 +321,7 @@ OpenSearch returns both events; correlation by SessionID extracted from `xml_str
     "bool": {
       "must": [
         {"term": {"parser": "winreg/mstsc_rdp"}},
-        {"wildcard": {"key_path": "HKEY_CURRENT_USER\\Software\\Microsoft\\Terminal Server Client\\Servers\\*"}}
+        {"wildcard": {"key_path.keyword": "HKEY_CURRENT_USER\\Software\\Microsoft\\Terminal Server Client\\Servers\\*"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -346,7 +346,7 @@ OpenSearch returns both events; correlation by SessionID extracted from `xml_str
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "tvnserver"}},
+        {"term": {"source_name.keyword": "tvnserver"}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
       "filter": [

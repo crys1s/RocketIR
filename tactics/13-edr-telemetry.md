@@ -33,7 +33,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Windows Defender"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Windows Defender"}},
         {"terms": {"event_identifier": [1116, 1117]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -86,7 +86,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-Windows Defender"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Windows Defender"}},
         {"term": {"event_identifier": 2050}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -114,7 +114,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"event_identifier": 1011}},
-        {"wildcard": {"source_name": "*Defender*"}}
+        {"wildcard": {"source_name.keyword": "*Defender*"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -139,7 +139,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "SentinelOne"}},
+        {"term": {"source_name.keyword": "SentinelOne"}},
         {"terms": {"event_identifier": [31, 32, 68]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -166,7 +166,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "SentinelOne"}},
+        {"term": {"source_name.keyword": "SentinelOne"}},
         {"terms": {"event_identifier": [6, 12, 13, 14, 27, 91]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -195,7 +195,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
         {"terms": {"event_identifier": [16, 42]}},
-        {"wildcard": {"source_name": "*Sophos*"}}
+        {"wildcard": {"source_name.keyword": "*Sophos*"}}
       ],
       "filter": [
         {"range": {"datetime_string": {"gte": "{window_start}", "lte": "{window_end}"}}}
@@ -220,7 +220,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "CylanceSvc"}}
+        {"term": {"source_name.keyword": "CylanceSvc"}}
       ],
       "must_not": [
         {"match_phrase": {"message": "wermgr.exe"}}
@@ -249,7 +249,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Trellix Endpoint Security"}},
+        {"term": {"source_name.keyword": "Trellix Endpoint Security"}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
       "must_not": [

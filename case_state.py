@@ -201,11 +201,15 @@ class Case:
             lines.append(f"\nFindings: {len(self.findings)} total — "
                          f"{crit} critical, {high} high, {med} medium, {low} low "
                          f"({confirmed} confirmed)")
-            # Show most recent / severe
-            shown = sorted(self.findings, key=lambda f: (
-                {"critical":0,"high":1,"medium":2,"low":3,"info":4}.get(f.severity, 5),
-                f.discovered_at,
-            ))[:max_findings]
+            # Severity first (critical → info), then most-recent within each
+            # severity tier — so when there are more findings than max_findings,
+            # the freshest critical/high entries always survive the cap. Two
+            # passes leverage Python's stable sort: secondary key first, then
+            # primary key.
+            _SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+            shown = sorted(self.findings, key=lambda f: f.discovered_at, reverse=True)
+            shown = sorted(shown, key=lambda f: _SEV_RANK.get(f.severity, 5))
+            shown = shown[:max_findings]
             for f in shown:
                 lines.append(f"  [{f.finding_id}] {f.severity.upper()}/{f.confidence} — "
                              f"{f.title} ({f.hostname}, {f.timestamp[:19]}) "

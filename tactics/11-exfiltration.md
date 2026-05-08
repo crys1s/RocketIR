@@ -33,7 +33,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
     "bool": {
       "must": [
         {"term": {"data_type": "windows:registry:key_value"}},
-        {"wildcard": {"key_path": "*SOFTWARE\\Martin Prikryl\\WinSCP 2\\*"}},
+        {"wildcard": {"key_path.keyword": "*SOFTWARE\\Martin Prikryl\\WinSCP 2\\*"}},
         {"bool": {"should": [
           {"match_phrase": {"message": "SshHostKeys"}},
           {"match_phrase": {"message": "LastFingerprints"}},
@@ -63,7 +63,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Splashtop Streamer"}},
+        {"term": {"source_name.keyword": "Splashtop Streamer"}},
         {"term": {"timestamp_desc": "Creation Time"}},
         {"term": {"event_identifier": 1100}}
       ],
@@ -102,7 +102,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "size": 0,
   "aggs": {
     "per_week": {
-      "date_histogram": {"field": "datetime_string", "calendar_interval": "1w"},
+      "date_histogram": {"field": "datetime_timestamp", "fixed_interval": "1w"},
       "aggs": {
         "bytes_sent": {"sum": {"field": "bytes_sent"}},
         "bytes_received": {"sum": {"field": "bytes_received"}}

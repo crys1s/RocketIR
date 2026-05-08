@@ -35,7 +35,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Windows Defender"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Windows Defender"}},
         {"terms": {"event_identifier": [5001, 5010, 5012]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -64,7 +64,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
         {"term": {"timestamp_desc": "Creation Time"}},
-        {"term": {"source_name": "Microsoft-Windows-Windows Firewall With Advanced Security"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Windows Firewall With Advanced Security"}},
         {"terms": {"event_identifier": [2004, 2005, 2006, 2008]}}
       ],
       "filter": [
@@ -90,7 +90,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Eventlog"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Eventlog"}},
         {"term": {"event_identifier": 104}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -117,7 +117,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Eventlog"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Eventlog"}},
         {"term": {"event_identifier": 1102}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -138,7 +138,7 @@ Combined 104 + 1102 (the analyst's "All - busted" multisearch):
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Eventlog"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Eventlog"}},
         {"terms": {"event_identifier": [104, 1102]}},
         {"term": {"timestamp_desc": "Creation Time"}}
       ],
@@ -166,7 +166,7 @@ Combined 104 + 1102 (the analyst's "All - busted" multisearch):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-WMI-Activity"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-WMI-Activity"}},
         {"term": {"event_identifier": 5858}}
       ],
       "filter": [
@@ -187,7 +187,7 @@ Refined to AV-enumeration (`SecurityCenter2`):
     "bool": {
       "must": [
         {"term": {"data_type": "windows:evtx:record"}},
-        {"term": {"source_name": "Microsoft-Windows-WMI-Activity"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-WMI-Activity"}},
         {"term": {"event_identifier": 5858}},
         {"match_phrase": {"message": "SecurityCenter2"}}
       ],
@@ -218,7 +218,7 @@ Refined to AV-enumeration (`SecurityCenter2`):
     "bool": {
       "must": [
         {"wildcard": {"data_type": "*windows:registry:key_value*"}},
-        {"wildcard": {"key_path": "HKEY_LOCAL_MACHINE\\SYSTEM\\*ControlSet*\\Control\\SecurityProviders\\WDigest"}},
+        {"wildcard": {"key_path.keyword": "HKEY_LOCAL_MACHINE\\SYSTEM\\*ControlSet*\\Control\\SecurityProviders\\WDigest"}},
         {"match_phrase": {"values": "UseLogonCredential"}}
       ],
       "filter": [

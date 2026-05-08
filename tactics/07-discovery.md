@@ -108,7 +108,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "size": 0,
   "aggs": {
     "per_day": {
-      "date_histogram": {"field": "datetime_string", "calendar_interval": "1d"},
+      "date_histogram": {"field": "datetime_timestamp", "fixed_interval": "1d"},
       "aggs": {
         "by_src_ip": {
           "terms": {"field": "source_ip_address.keyword", "size": 20, "min_doc_count": 11},
@@ -196,7 +196,7 @@ Each detection below contains the OpenSearch Query DSL body to send to `client.s
   "query": {
     "bool": {
       "must": [
-        {"term": {"source_name": "Microsoft-Windows-Security-Auditing"}},
+        {"term": {"source_name.keyword": "Microsoft-Windows-Security-Auditing"}},
         {"term": {"event_identifier": 4663}}
       ],
       "filter": [
