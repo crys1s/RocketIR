@@ -130,15 +130,74 @@ def build_os_client() -> OpenSearch:
 
 # ─── Phase prompts ─────────────────────────────────────────────────────────────
 
-BASE_SYSTEM = """You are an expert DFIR analyst running an agentic investigation against log2timeline data in OpenSearch.
+BASE_SYSTEM = """You are an expert DFIR analyst running an agentic investigation against log2timeline (plaso) data in OpenSearch.
 
-The data contains Windows Event Logs and forensic artifacts. Common fields:
-- datetime (ISO 8601), timestamp_desc, source_short (EVT/REG/PREFETCH/AMCACHE/SHIMCACHE/LNK)
-- event_identifier (Windows Event ID), message, username, hostname
-- process_name, process_path, parent_process_name, command_line
-- registry_key, registry_value, file_path
-- source_address, destination_address, logon_type
-- hash_md5, hash_sha1, hash_sha256
+The data contains Windows Event Logs and forensic artifacts indexed by plaso.
+
+╔═══ FIELD GUIDE (READ THIS BEFORE WRITING ANY search_opensearch QUERY) ═══╗
+The index ONLY contains plaso fields. ECS / Elastic-style names DO NOT exist
+and querying them returns zero hits or a sort error.
+
+Time / sort
+  datetime_string        keyword   ISO-8601 string — use this for `range` and `sort`
+  datetime_timestamp     long      microseconds since epoch (alt for sort)
+  timestamp              long      microseconds since epoch
+  timestamp_desc         keyword   e.g. "Creation Time", "Last Access Time"
+  NOTE: do NOT use `datetime`, `@timestamp`, or `now-7d` math — none work here.
+
+Identity / scope (use `.keyword` for term/terms; pure-keyword fields are bare)
+  hostname               text+kw   → use `hostname.keyword` for term/terms
+  host_name              keyword   (some artifacts populate this instead)
+  username               text+kw   → use `username.keyword` for term/terms
+  user_sid, user_identifier   text+kw
+
+Event metadata
+  event_identifier       long      Windows Event ID — `term` works directly
+  event_level / event_version / record_number   long
+  source_name            text+kw   evtx provider
+  data_type              keyword   e.g. windows:evtx:record, windows:registry:key
+  parser                 keyword   e.g. winevtx, amcache, appcompatcache, prefetch
+
+Content
+  message                text      reconstructed human-readable description.
+                                   For Sysmon EID 3/8/10/22 etc. and 4624 logon
+                                   events, the per-field detail (TargetImage,
+                                   DestinationIp, Logon Type, etc.) lives ONLY
+                                   inside `message` — match with `match_phrase`.
+  xml_string             text      raw EventData XML for evtx
+  strings                text      extra strings extracted by plaso
+
+Files / processes
+  filename               keyword   primary file/path field (use `term`)
+  path / full_path / relative_path / local_path / network_path  text+kw
+  executable             text+kw   prefetch executable
+  command_line_arguments text+kw   shortcut / scheduled-task command-line
+  file_size              long
+  sha1                   text+kw   (use `sha1.keyword` for term)
+  sha256_hash            keyword   (use bare for term)
+  imphash                text+kw
+
+Registry
+  key_path               text+kw   (use `key_path.keyword` for term/wildcard)
+  value_name / value     text+kw
+  values                 nested with .name / .data / .data_type
+
+NO FIELD EXISTS for any of these — match against `message` instead:
+  process_name, command_line, parent_process_name,
+  source_address, destination_address, destination_ip,
+  destination_port, destination_hostname, source_port,
+  logon_type, source_image, target_image, granted_access,
+  image, initiated, query_name, service_name, hash_md5
+
+Query construction rules
+  • Time window: `{"range": {"datetime_string": {"gte": "<ISO>", "lte": "<ISO>"}}}`
+  • Sort: `[{"datetime_string": "asc"}]`
+  • Host filter: `{"terms": {"hostname.keyword": ["HOST1", "HOST2"]}}`
+  • Event ID: `{"term": {"event_identifier": 4624}}`
+  • Process / command-line / Sysmon fields: `{"match_phrase": {"message": "<exact substring>"}}`
+  • Registry key wildcard: `{"wildcard": {"key_path.keyword": "*\\Run"}}`
+  • Hash lookup: `{"term": {"sha256_hash": "<hex>"}}` or `{"term": {"sha1.keyword": "<hex>"}}`
+╚══════════════════════════════════════════════════════════════════════════╝
 
 INVESTIGATION PRINCIPLES:
 1. Plan before acting. State your reasoning. Then call tools to execute the plan.

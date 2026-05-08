@@ -130,16 +130,17 @@ def tool_pivot_to_user(case: Case, client: OpenSearch | None, index: str,
     if case.incident_window_start: rng["gte"] = case.incident_window_start
     if case.incident_window_end:   rng["lte"] = case.incident_window_end
     if rng:
-        must.append({"range": {"datetime": rng}})
+        must.append({"range": {"datetime_string": rng}})
 
     query = {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
         "aggs": {
             "by_host":     {"terms": {"field": "hostname.keyword", "size": 20}},
             "by_event_id": {"terms": {"field": "event_identifier", "size": 20}},
-            "by_process":  {"terms": {"field": "process_name.keyword", "size": 20}},
+            "by_executable": {"terms": {"field": "executable.keyword", "size": 20}},
+            "by_data_type":  {"terms": {"field": "data_type", "size": 20}},
         },
     }
 
@@ -165,7 +166,8 @@ def tool_pivot_to_user(case: Case, client: OpenSearch | None, index: str,
             "hosts_user_active_on": hosts_seen,
             "new_hosts_added_to_scope": added,
             "top_event_ids": [b["key"] for b in resp.get("aggregations", {}).get("by_event_id", {}).get("buckets", [])],
-            "top_processes": [b["key"] for b in resp.get("aggregations", {}).get("by_process", {}).get("buckets", [])],
+            "top_executables": [b["key"] for b in resp.get("aggregations", {}).get("by_executable", {}).get("buckets", [])],
+            "top_data_types":  [b["key"] for b in resp.get("aggregations", {}).get("by_data_type", {}).get("buckets", [])],
             "sample_events": [h["_source"] for h in resp["hits"]["hits"][:10]],
         }
     except Exception as e:
@@ -218,25 +220,24 @@ def tool_search_ioc(case: Case, client: OpenSearch | None, index: str,
         else:
             ioc_type = "keyword"
 
+    # Plaso schema: only `sha1` and `sha256_hash` exist as hash fields. There are
+    # no source_address / destination_address fields — IPs live inside `message`.
     field_map = {
-        "hash":     ["hash_sha256.keyword", "hash_md5.keyword", "hash_sha1.keyword"],
-        "ip":       ["source_address.keyword", "destination_address.keyword", "ip_address.keyword"],
-        "filename": ["process_name.keyword", "filename.keyword"],
+        "hash":     ["sha256_hash", "sha1.keyword", "imphash.keyword"],
+        "ip":       [],  # not indexed structurally — fall through to message match
+        "filename": ["filename", "executable.keyword", "path.keyword", "full_path.keyword"],
         "username": ["username.keyword"],
-        "keyword":  ["message"],
+        "keyword":  [],
     }
-    fields = field_map.get(ioc_type, ["message"])
-    should = []
+    fields = field_map.get(ioc_type, [])
+    should = [{"match_phrase": {"message": ioc_value}}]
     for field in fields:
-        if field == "message":
-            should.append({"match_phrase": {"message": ioc_value}})
-        else:
-            should.append({"term": {field: ioc_value}})
+        should.append({"term": {field: ioc_value}})
 
     query = {
         "query": {"bool": {"should": should, "minimum_should_match": 1}},
         "size": 50,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
         "aggs": {"by_host": {"terms": {"field": "hostname.keyword", "size": 20}}},
     }
 
@@ -514,7 +515,22 @@ TOOLS = [
     },
     {
         "name": "search_opensearch",
-        "description": "Run a custom OpenSearch DSL query when no detection covers the need.",
+        "description": (
+            "Run a custom OpenSearch DSL query when no detection covers the need. "
+            "The `query` argument is the FULL request body passed to _search "
+            "(must include a top-level `query` clause; may also include `size`, "
+            "`sort`, `aggs`). The index is plaso/log2timeline output — see the "
+            "system prompt's FIELD GUIDE for the actual field names. Common "
+            "pitfalls: there is NO `datetime`, `process_name`, `command_line`, "
+            "`file_path`, `registry_key`, `source_address`, `logon_type`, "
+            "`source_short`, `hash_sha1`, `hash_md5`, `target_image`, or "
+            "`destination_ip` field. Use `datetime_string` for time range and "
+            "sort, `event_identifier` (long) for event IDs, `hostname.keyword` / "
+            "`username.keyword` for term filters, `key_path` for registry keys, "
+            "`sha1` / `sha256_hash` for hashes, and `match_phrase` against "
+            "`message` for everything else (process names, command lines, IPs, "
+            "logon types, Sysmon EventData fields, etc.)."
+        ),
         "input_schema": {
             "type": "object",
             "properties": {

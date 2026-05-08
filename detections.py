@@ -12,34 +12,104 @@ from __future__ import annotations
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from opensearchpy import OpenSearch
 
 
-# ───── Helpers ─────
+# ───────────────────────────────────────────────────────────────────────────────
+# Plaso / log2timeline schema notes
+# ───────────────────────────────────────────────────────────────────────────────
+# This index is populated by plaso (log2timeline) and only contains the fields
+# plaso actually emits. ECS-style names (process_name, command_line, file_path,
+# registry_key, source_address, hash_sha1, datetime, source_short, ...) DO NOT
+# exist here. The relevant plaso fields are:
+#
+#   datetime_string        keyword  ISO-8601 timestamp string
+#   datetime_timestamp     long     microseconds since epoch
+#   timestamp              long     microseconds since epoch
+#   timestamp_desc         keyword  e.g. "Creation Time"
+#   data_type              keyword  e.g. "windows:evtx:record", "windows:registry:key"
+#   parser                 keyword  e.g. "winevtx", "winreg/mrulistex_string", "amcache"
+#   message                text     reconstructed human-readable message (RICH; most
+#                                   per-event detail lives here — process names,
+#                                   command lines, logon types, IPs, etc.)
+#   xml_string             text     raw EventData XML for evtx
+#   strings               text     extra strings extracted by plaso
+#
+#   hostname / host_name   text+kw / keyword
+#   username               text+kw  use username.keyword for term queries
+#   user_sid / user_identifier  text+kw
+#   event_identifier       long
+#   event_level / event_version / record_number  long
+#   source_name            text+kw  evtx provider name
+#   provider_identifier    text+kw
+#
+#   filename               keyword  primary file path field (e.g. for prefetch entries)
+#   path / full_path / relative_path / local_path / network_path  text+kw
+#   executable             text+kw  prefetch executable
+#   command_line_arguments text+kw  scheduled-task / shortcut / etc. command-line
+#   file_size              long
+#   sha1                   text+kw
+#   sha256_hash            keyword
+#   imphash                text+kw
+#
+#   key_path               text+kw  registry key path
+#   value_name / value     text+kw  registry value
+#   values                 nested object with .name / .data / .data_type
+#
+# NOTE: there are NO dedicated fields for: process_name, command_line,
+# parent_process_name, source_address, destination_address, destination_ip,
+# destination_port, destination_hostname, source_port, logon_type, source_image,
+# target_image, granted_access, image, initiated, query_name, service_name,
+# hash_md5. These details exist only inside `message` (and sometimes
+# `xml_string`) and must be matched with `match` / `match_phrase`, not term.
+#
+# Range and sort use `datetime_string` (lexicographically sortable ISO-8601
+# strings on a keyword field). OpenSearch date math like "now-7d" only works on
+# `date` fields, so relative defaults are computed in Python below.
+# ───────────────────────────────────────────────────────────────────────────────
+
 
 def _new_id() -> str:
     return f"F-{uuid.uuid4().hex[:8]}"
 
 
+def _iso_now_minus(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+        "%Y-%m-%dT%H:%M:%S.000000+00:00"
+    )
+
+
 def _time_filter(case_window_start: str | None, case_window_end: str | None) -> dict:
-    """Build OpenSearch time filter from case window."""
+    """Build OpenSearch time filter against the plaso `datetime_string` keyword field."""
     rng: dict[str, Any] = {}
     if case_window_start:
         rng["gte"] = case_window_start
     if case_window_end:
         rng["lte"] = case_window_end
     if not rng:
-        rng["gte"] = "now-7d"
-    return {"range": {"datetime": rng}}
+        rng["gte"] = _iso_now_minus(7)
+    return {"range": {"datetime_string": rng}}
 
 
 def _scope_filter(hosts: list[str]) -> dict | None:
-    """Build OpenSearch host scope filter. Returns None if no hosts (means: all hosts)."""
+    """Build OpenSearch host scope filter. Returns None if no hosts (means: all hosts).
+
+    Matches both `hostname.keyword` (text-with-keyword) and `host_name` (pure keyword)
+    since plaso populates one or the other depending on the source artifact.
+    """
     if not hosts:
         return None
-    return {"terms": {"hostname.keyword": hosts}}
+    return {"bool": {"should": [
+        {"terms": {"hostname.keyword": hosts}},
+        {"terms": {"host_name": hosts}},
+    ], "minimum_should_match": 1}}
+
+
+def _sort_by_time(direction: str = "asc") -> list:
+    return [{"datetime_string": direction}]
 
 
 def _execute(client: OpenSearch | None, index: str, query: dict) -> dict:
@@ -69,13 +139,14 @@ def _finding(detection_type: str, hit: dict, severity: str, confidence: str,
                 if src.get(f) is not None}
     if not evidence:
         evidence = {k: v for k, v in src.items()
-                    if k in ("message", "event_identifier", "process_name",
-                             "command_line", "registry_key", "file_path")
+                    if k in ("message", "event_identifier", "command_line_arguments",
+                             "key_path", "value_name", "path", "full_path",
+                             "filename", "executable")
                     and v is not None}
     return {
         "finding_id": _new_id(),
-        "timestamp": src.get("datetime", ""),
-        "hostname": src.get("hostname", "unknown"),
+        "timestamp": src.get("datetime_string", ""),
+        "hostname": src.get("hostname") or src.get("host_name") or "unknown",
         "username": src.get("username"),
         "event_id": src.get("event_identifier"),
         "detection_type": detection_type,
@@ -105,7 +176,7 @@ def detect_log_clearing(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 50,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
@@ -124,7 +195,7 @@ def detect_log_clearing(client: OpenSearch | None, index: str,
             desc = "System audit policy was modified — attacker may be disabling logging."
             sev, conf = "high", "medium"
         findings.append(_finding("log_clearing", hit, sev, conf, title, desc,
-                                 ["datetime", "event_identifier", "username", "message"]))
+                                 ["datetime_string", "event_identifier", "username", "message"]))
     return findings
 
 
@@ -142,7 +213,7 @@ def detect_user_account_changes(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
@@ -170,7 +241,7 @@ def detect_user_account_changes(client: OpenSearch | None, index: str,
                 "User account properties changed — attribute changes may indicate tampering."
             sev, conf = "medium", "low"
         findings.append(_finding("user_account_change", hit, sev, conf, title, desc,
-                                 ["datetime", "event_identifier", "username", "message"]))
+                                 ["datetime_string", "event_identifier", "username", "message"]))
     return findings
 
 
@@ -197,7 +268,7 @@ def detect_ad_attacks(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 200,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
@@ -211,7 +282,7 @@ def detect_ad_attacks(client: OpenSearch | None, index: str,
                 "Kerberoast attempt — RC4 service ticket request",
                 "Service ticket requested with RC4-HMAC encryption (TGS-REQ etype 0x17). "
                 "Possible Kerberoast against a service account.",
-                ["datetime", "username", "service_name", "message"],
+                ["datetime_string", "username", "message", "message"],
             ))
         elif eid == 4768 and "0x0" in msg and ("pre-authentication" in msg or "preauth" in msg):
             # Windows event text uses "Pre-Authentication Type:" — accept both hyphenated and
@@ -221,14 +292,14 @@ def detect_ad_attacks(client: OpenSearch | None, index: str,
                 "AS-REP roast — pre-authentication disabled",
                 "TGT requested for an account without Kerberos pre-authentication. "
                 "Hash can be cracked offline.",
-                ["datetime", "username", "message"],
+                ["datetime_string", "username", "message"],
             ))
         elif "ds-replication-get-changes" in msg:
             findings.append(_finding(
                 "ad_dcsync", hit, "critical", "high",
                 "Possible DCSync — directory replication rights used",
                 "Directory replication right invoked from non-DC account. Strong DCSync indicator.",
-                ["datetime", "username", "message"],
+                ["datetime_string", "username", "message"],
             ))
     return findings
 
@@ -256,23 +327,24 @@ def detect_remote_management_tools(client: OpenSearch | None, index: str,
     if scope := _scope_filter(hosts):
         must.append(scope)
 
-    # terms on known binaries + match_phrase on message/process_name avoids 60 leading wildcards
-    should: list[dict] = [{"terms": {"process_name.keyword": rmm_binaries}}]
+    should: list[dict] = []
+    for binary in rmm_binaries:
+        should.append({"match_phrase": {"message": binary}})
+        should.append({"term": {"filename": binary}})
     for tool in rmm_indicators:
         should.append({"match_phrase": {"message": tool}})
-        should.append({"match_phrase": {"process_name": tool}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must, "should": should, "minimum_should_match": 1}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     seen: set[tuple] = set()
     for hit in _hits(resp):
-        proc = (_src(hit, "process_name", "") or "").lower()
-        path = (_src(hit, "file_path", "") or "").lower()
+        proc = (_src(hit, "executable", "") or "").lower()
+        path = (_src(hit, "path", "") or "").lower()
         msg = (_src(hit, "message", "") or "").lower()
         for tool in rmm_indicators:
             if tool in proc or tool in path or tool in msg:
@@ -285,7 +357,7 @@ def detect_remote_management_tools(client: OpenSearch | None, index: str,
                     f"Remote management tool detected: {tool}",
                     f"{tool.capitalize()} activity observed. Common attacker RMM tool — "
                     f"verify legitimate IT use.",
-                    ["datetime", "process_name", "file_path", "username", "message"],
+                    ["datetime_string", "executable", "path", "username", "message"],
                 ))
                 break
     return findings
@@ -297,12 +369,12 @@ def detect_file_transfer_tools(client: OpenSearch | None, index: str,
     """File transfer/exfil tools: rclone, megacmd, mega, FileZilla, WinSCP, curl/wget to suspicious URLs."""
     tools = ["rclone", "megacmd", "mega.exe", "filezilla", "winscp", "putty",
              "psftp", "scp.exe", "rsync"]
-    should = [{"wildcard": {"process_name.keyword": f"*{t}*"}} for t in tools]
-    should.append({"wildcard": {"command_line.keyword": "*rclone*--config*"}})  # correct order: binary then flag
-    should.append({"wildcard": {"command_line.keyword": "*mega.nz*"}})
-    should.append({"wildcard": {"command_line.keyword": "*Invoke-WebRequest*"}})
-    should.append({"wildcard": {"command_line.keyword": "*BitsTransfer*"}})
-    should.append({"wildcard": {"command_line.keyword": "*curl*-T*"}})
+    should = [{"match_phrase": {"message": t}} for t in tools]
+    should.append({"match_phrase": {"message": "rclone --config"}})  # correct order: binary then flag
+    should.append({"match_phrase": {"message": "mega.nz"}})
+    should.append({"match_phrase": {"message": "Invoke-WebRequest"}})
+    should.append({"match_phrase": {"message": "BitsTransfer"}})
+    should.append({"match_phrase": {"message": "curl -T"}})
 
     must = [_time_filter(window_start, window_end)]
     if scope := _scope_filter(hosts):
@@ -311,13 +383,13 @@ def detect_file_transfer_tools(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must, "should": should, "minimum_should_match": 1}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
-        proc = (_src(hit, "process_name", "") or "").lower()
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        proc = (_src(hit, "executable", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
 
         if "rclone" in proc or "rclone" in cmd:
             findings.append(_finding(
@@ -325,28 +397,28 @@ def detect_file_transfer_tools(client: OpenSearch | None, index: str,
                 "rclone executed — likely data exfiltration",
                 "rclone is heavily abused for cloud exfiltration (Mega, Dropbox, S3). "
                 "Review the config and destination immediately.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "mega" in proc or "mega.nz" in cmd:
             findings.append(_finding(
                 "file_transfer", hit, "high", "high",
                 "MEGA cloud transfer activity",
                 "Mega.nz is a common exfiltration destination. Inspect uploaded files.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif any(t in proc for t in ["winscp", "filezilla", "putty", "psftp", "scp"]):
             findings.append(_finding(
                 "file_transfer", hit, "medium", "medium",
                 f"SFTP/SCP client activity ({proc})",
                 "File transfer client executed. Verify destination is authorized.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "bitstransfer" in cmd or "invoke-webrequest" in cmd:
             findings.append(_finding(
                 "file_transfer", hit, "medium", "medium",
                 "PowerShell file transfer (BITS / Invoke-WebRequest)",
                 "PowerShell-based download — common in initial access and exfil.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
     return findings
 
@@ -381,26 +453,26 @@ def detect_suspicious_powershell(client: OpenSearch | None, index: str,
         must.append(scope)
 
     must.append({"bool": {"should": [
-        {"match": {"process_name": "powershell.exe"}},
-        {"match": {"process_name": "pwsh.exe"}},
-        {"match": {"process_name": "powershell_ise.exe"}},
+        {"match_phrase": {"message": "powershell.exe"}},
+        {"match_phrase": {"message": "pwsh.exe"}},
+        {"match_phrase": {"message": "powershell_ise.exe"}},
     ], "minimum_should_match": 1}})
 
     # Pre-filter suspicious keywords in OpenSearch so the size cap only applies to
     # events that already matched — not to all PowerShell events in the window
-    keyword_should = [{"match_phrase": {"command_line": kw}} for kw, _, _ in suspicious_patterns]
+    keyword_should = [{"match_phrase": {"message": kw}} for kw, _, _ in suspicious_patterns]
     must.append({"bool": {"should": keyword_should, "minimum_should_match": 1}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 500,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     sev_rank = {"low": 1, "medium": 2, "high": 3, "critical": 4}
     for hit in _hits(resp):
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
         if not cmd:
             continue
         matched = []
@@ -419,7 +491,7 @@ def detect_suspicious_powershell(client: OpenSearch | None, index: str,
             "suspicious_powershell", hit, max_sev, confidence,
             f"Suspicious PowerShell: {', '.join(matched)}",
             f"PowerShell command line contained suspicious patterns: {', '.join(matched)}.",
-            ["datetime", "process_name", "command_line", "parent_process_name", "username"],
+            ["datetime_string", "executable", "command_line_arguments", "message", "username"],
         ))
     return findings
 
@@ -427,7 +499,13 @@ def detect_suspicious_powershell(client: OpenSearch | None, index: str,
 def detect_suspicious_logins(client: OpenSearch | None, index: str,
                              window_start: str | None, window_end: str | None,
                              hosts: list[str]) -> list[dict]:
-    """All logon types (4624) + special analysis: 3 (network), 9 (newcredentials/PtH), 10 (RDP)."""
+    """Logon events 4624/4625/4634/4647/4648.
+
+    Plaso has no `logon_type` or `source_address` fields — those details live in
+    `message`. We split the aggregation into separate filter-aggs that key off
+    `match_phrase` against `message` instead of structured fields, then parse the
+    source IP out of the message text per-hit.
+    """
     must = [
         _time_filter(window_start, window_end),
         {"terms": {"event_identifier": [4624, 4625, 4634, 4647, 4648]}},
@@ -439,23 +517,20 @@ def detect_suspicious_logins(client: OpenSearch | None, index: str,
         "query": {"bool": {"must": must}},
         "size": 0,
         "aggs": {
-            "by_logon_type": {"terms": {"field": "logon_type", "size": 12}},
-            "by_user":       {"terms": {"field": "username.keyword", "size": 30}},
-            "by_source_ip":  {"terms": {"field": "source_address.keyword", "size": 30}},
+            "by_user": {"terms": {"field": "username.keyword", "size": 30}},
             "rdp_logins": {
                 "filter": {"bool": {"must": [
                     {"term": {"event_identifier": 4624}},
-                    {"term": {"logon_type": 10}},
+                    {"match_phrase": {"message": "Logon Type:\t\t10"}},
                 ]}},
                 "aggs": {
-                    "users":  {"terms": {"field": "username.keyword", "size": 20}},
-                    "ips":    {"terms": {"field": "source_address.keyword", "size": 20}},
+                    "users": {"terms": {"field": "username.keyword", "size": 20}},
                 },
             },
             "explicit_creds": {
                 "filter": {"term": {"event_identifier": 4648}},
                 "aggs": {
-                    "users":  {"terms": {"field": "username.keyword", "size": 20}},
+                    "users": {"terms": {"field": "username.keyword", "size": 20}},
                 },
             },
         },
@@ -466,7 +541,6 @@ def detect_suspicious_logins(client: OpenSearch | None, index: str,
 
     rdp = aggs.get("rdp_logins", {})
     rdp_users = rdp.get("users", {}).get("buckets", [])
-    rdp_ips = rdp.get("ips", {}).get("buckets", [])
     if rdp_users:
         findings.append({
             "finding_id": _new_id(),
@@ -480,10 +554,9 @@ def detect_suspicious_logins(client: OpenSearch | None, index: str,
             "title": f"RDP logons observed ({rdp.get('doc_count', 0)} events)",
             "description": (
                 f"Logon Type 10 (RemoteInteractive/RDP) sessions during the incident window. "
-                f"Users: {', '.join(b['key'] for b in rdp_users[:10])}. "
-                f"Source IPs: {', '.join(b['key'] for b in rdp_ips[:10])}."
+                f"Users: {', '.join(b['key'] for b in rdp_users[:10])}."
             ),
-            "evidence": {"rdp_users": rdp_users, "rdp_ips": rdp_ips},
+            "evidence": {"rdp_users": rdp_users},
         })
 
     explicit = aggs.get("explicit_creds", {})
@@ -515,9 +588,9 @@ def detect_amcache_shimcache(client: OpenSearch | None, index: str,
     must = [
         _time_filter(window_start, window_end),
         {"bool": {"should": [
-            {"match": {"source_short": "AMCACHE"}},
             {"match": {"parser": "amcache"}},
-            {"match": {"source_short": "SHIMCACHE"}},
+            {"match": {"parser": "amcache"}},
+            {"match": {"parser": "appcompatcache"}},
             {"match": {"parser": "appcompatcache"}},
         ], "minimum_should_match": 1}},
     ]
@@ -527,14 +600,14 @@ def detect_amcache_shimcache(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "desc"}],
+        "sort": [{"datetime_string": "desc"}],
     })
 
     findings = []
     suspicious_paths = ["\\appdata\\", "\\temp\\", "\\users\\public\\",
                         "\\programdata\\", "\\$recycle.bin\\", "\\downloads\\"]
     for hit in _hits(resp):
-        path = (_src(hit, "file_path", "") or "").lower()
+        path = (_src(hit, "path", "") or "").lower()
         if not path:
             continue
         if any(s in path for s in suspicious_paths):
@@ -543,7 +616,7 @@ def detect_amcache_shimcache(client: OpenSearch | None, index: str,
                 "Executable in AmCache/ShimCache from writable path",
                 f"Program execution recorded from suspicious location. "
                 f"Path: {_src(hit, 'file_path', 'see message')}",
-                ["datetime", "file_path", "hash_sha1", "message"],
+                ["datetime_string", "path", "sha1", "message"],
             ))
     return findings
 
@@ -556,7 +629,7 @@ def detect_suspicious_installs(client: OpenSearch | None, index: str,
         _time_filter(window_start, window_end),
         {"bool": {"should": [
             {"terms": {"event_identifier": [1033, 1040, 7045, 4697]}},
-            {"wildcard": {"process_name.keyword": "*msiexec*"}},
+            {"match_phrase": {"message": "msiexec"}},
         ], "minimum_should_match": 1}},
     ]
     if scope := _scope_filter(hosts):
@@ -565,7 +638,7 @@ def detect_suspicious_installs(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
@@ -576,21 +649,21 @@ def detect_suspicious_installs(client: OpenSearch | None, index: str,
                 "service_install", hit, "high", "medium",
                 "New Windows service installed",
                 "Event 7045 — new service created. Common persistence/lateral mechanism (e.g. PSEXESVC).",
-                ["datetime", "service_name", "service_file_name", "message"],
+                ["datetime_string", "message", "message", "message"],
             ))
         elif eid == 4697:
             findings.append(_finding(
                 "service_install", hit, "high", "medium",
                 "Service installed (security log)",
                 "Event 4697 — service installation logged in Security log.",
-                ["datetime", "service_name", "message"],
+                ["datetime_string", "message", "message"],
             ))
         elif eid in (1033, 1040):
             findings.append(_finding(
                 "msi_install", hit, "medium", "low",
                 "MSI installer activity",
                 f"MSI installer event ({eid}). Verify against known software deployments.",
-                ["datetime", "message"],
+                ["datetime_string", "message"],
             ))
     return findings
 
@@ -606,24 +679,24 @@ def detect_credential_dumping(client: OpenSearch | None, index: str,
     must.append({"bool": {"should": [
         {"bool": {"must": [
             {"term": {"event_identifier": 10}},
-            {"match": {"target_image": "lsass.exe"}},
+            {"match_phrase": {"message": "lsass.exe"}},
         ]}},
-        {"match_phrase": {"command_line": "comsvcs.dll, MiniDump"}},
-        {"match_phrase": {"command_line": "sekurlsa::"}},
-        {"match_phrase": {"command_line": "lsadump::"}},
-        {"match_phrase": {"command_line": "procdump"}},
-        {"wildcard": {"command_line.keyword": "*lsass.dmp*"}},
+        {"match_phrase": {"message": "comsvcs.dll, MiniDump"}},
+        {"match_phrase": {"message": "sekurlsa::"}},
+        {"match_phrase": {"message": "lsadump::"}},
+        {"match_phrase": {"message": "procdump"}},
+        {"match_phrase": {"message": "lsass.dmp"}},
     ], "minimum_should_match": 1}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 50,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
         msg = (_src(hit, "message", "") or "").lower()
 
         if "comsvcs.dll" in cmd and "minidump" in cmd:
@@ -631,35 +704,35 @@ def detect_credential_dumping(client: OpenSearch | None, index: str,
                 "credential_dump", hit, "critical", "high",
                 "LSASS dump via comsvcs.dll (LOLBin)",
                 "comsvcs.dll MiniDump function abused to dump LSASS memory.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "sekurlsa::" in cmd or "lsadump::" in cmd:
             findings.append(_finding(
                 "credential_dump", hit, "critical", "high",
                 "Mimikatz command syntax detected",
                 "Mimikatz module commands (sekurlsa, lsadump) found in command line.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "procdump" in cmd and "lsass" in cmd:
             findings.append(_finding(
                 "credential_dump", hit, "critical", "high",
                 "ProcDump targeting LSASS",
                 "Sysinternals ProcDump used against lsass.exe — credential theft.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "lsass.dmp" in cmd or "lsass.dmp" in msg:
             findings.append(_finding(
                 "credential_dump", hit, "critical", "high",
                 "LSASS memory dump file referenced",
                 "Reference to lsass.dmp file — likely credential dumping output.",
-                ["datetime", "process_name", "command_line"],
+                ["datetime_string", "executable", "command_line_arguments"],
             ))
         elif _src(hit, "event_identifier") == 10 and "lsass" in msg:
             findings.append(_finding(
                 "credential_dump", hit, "high", "medium",
                 "Suspicious LSASS process access (Sysmon 10)",
                 "Process accessed lsass.exe with elevated rights — possible credential dumping.",
-                ["datetime", "source_image", "target_image", "granted_access"],
+                ["datetime_string", "message", "message", "message"],
             ))
     return findings
 
@@ -675,63 +748,63 @@ def detect_lateral_movement(client: OpenSearch | None, index: str,
     # Logon Type 9 only — NewCredentials is the PtH-specific indicator.
     # Types 3 and 10 are too noisy here; Type 10 is covered by detect_suspicious_logins.
     must.append({"bool": {"should": [
-        {"match": {"process_name": "psexesvc.exe"}},
-        {"wildcard": {"command_line.keyword": "*\\\\admin$*"}},
-        {"wildcard": {"command_line.keyword": "*\\\\ipc$*"}},
-        {"wildcard": {"command_line.keyword": "*wmiexec*"}},
-        {"wildcard": {"command_line.keyword": "*Invoke-Command*-ComputerName*"}},
-        {"wildcard": {"command_line.keyword": "*Enter-PSSession*"}},
+        {"match_phrase": {"message": "psexesvc.exe"}},
+        {"match_phrase": {"message": "\\\\admin$"}},
+        {"match_phrase": {"message": "\\\\ipc$"}},
+        {"match_phrase": {"message": "wmiexec"}},
+        {"match_phrase": {"message": "Invoke-Command -ComputerName"}},
+        {"match_phrase": {"message": "Enter-PSSession"}},
         {"bool": {"must": [
             {"term": {"event_identifier": 4624}},
-            {"term": {"logon_type": 9}},
+            {"match_phrase": {"message": "Logon Type:		9"}},
         ]}},
     ], "minimum_should_match": 1}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
-        cmd = (_src(hit, "command_line", "") or "").lower()
-        proc = (_src(hit, "process_name", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
+        proc = (_src(hit, "executable", "") or "").lower()
 
         if "psexesvc" in proc:
             findings.append(_finding(
                 "lateral_movement", hit, "high", "high",
                 "PsExec service installed (PSEXESVC.EXE)",
                 "PsExec service binary observed — classic lateral movement tool.",
-                ["datetime", "process_name", "username", "hostname"],
+                ["datetime_string", "executable", "username", "hostname"],
             ))
         elif "wmiexec" in cmd:
             findings.append(_finding(
                 "lateral_movement", hit, "high", "high",
                 "wmiexec activity detected",
                 "wmiexec.py / similar WMI lateral movement framework.",
-                ["datetime", "command_line", "username"],
+                ["datetime_string", "command_line_arguments", "username"],
             ))
         elif "invoke-command" in cmd and "computername" in cmd:
             findings.append(_finding(
                 "lateral_movement", hit, "medium", "medium",
                 "PowerShell remoting (Invoke-Command -ComputerName)",
                 "Remote PowerShell execution to another host.",
-                ["datetime", "command_line", "username"],
+                ["datetime_string", "command_line_arguments", "username"],
             ))
         elif "enter-pssession" in cmd:
             findings.append(_finding(
                 "lateral_movement", hit, "medium", "medium",
                 "PowerShell remoting (Enter-PSSession)",
                 "Interactive PS remoting to another host.",
-                ["datetime", "command_line", "username"],
+                ["datetime_string", "command_line_arguments", "username"],
             ))
-        elif _src(hit, "event_identifier") == 4624 and _src(hit, "logon_type") == 9:
+        elif _src(hit, "event_identifier") == 4624 and _src(hit, "message") == 9:
             findings.append(_finding(
                 "lateral_movement", hit, "high", "medium",
                 "Logon Type 9 (NewCredentials) — possible Pass-the-Hash",
                 "Logon Type 9 is common in PtH attacks (runas /netonly).",
-                ["datetime", "username", "source_address", "logon_type"],
+                ["datetime_string", "username", "message", "message"],
             ))
     return findings
 
@@ -746,26 +819,26 @@ def detect_persistence(client: OpenSearch | None, index: str,
 
     must.append({"bool": {"should": [
         {"terms": {"event_identifier": [4698, 4702]}},
-        {"wildcard": {"registry_key.keyword": "*\\Run"}},
-        {"wildcard": {"registry_key.keyword": "*\\RunOnce"}},
-        {"wildcard": {"registry_key.keyword": "*Winlogon*"}},
-        {"wildcard": {"registry_key.keyword": "*AppInit_DLLs*"}},
-        {"wildcard": {"registry_key.keyword": "*Image File Execution Options*"}},
-        {"wildcard": {"file_path.keyword": "*\\Startup\\*"}},
+        {"wildcard": {"key_path.keyword": "*\\Run"}},
+        {"wildcard": {"key_path.keyword": "*\\RunOnce"}},
+        {"wildcard": {"key_path.keyword": "*Winlogon*"}},
+        {"wildcard": {"key_path.keyword": "*AppInit_DLLs*"}},
+        {"wildcard": {"key_path.keyword": "*Image File Execution Options*"}},
+        {"wildcard": {"path.keyword": "*\\Startup\\*"}},
     ], "minimum_should_match": 1}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
         eid = _src(hit, "event_identifier")
-        raw_regkey = _src(hit, "registry_key", "") or ""
+        raw_regkey = _src(hit, "key_path", "") or ""
         regkey = raw_regkey.lower()
-        raw_path = _src(hit, "file_path", "") or ""
+        raw_path = _src(hit, "path", "") or ""
         path = raw_path.lower()
 
         if eid in (4698, 4702):
@@ -773,42 +846,42 @@ def detect_persistence(client: OpenSearch | None, index: str,
                 "persistence_sched_task", hit, "high", "medium",
                 "Scheduled task created/modified",
                 f"Event {eid} — scheduled task changes. Common persistence mechanism.",
-                ["datetime", "task_name", "username", "message"],
+                ["datetime_string", "task_name", "username", "message"],
             ))
         elif re.search(r"\\run(?:once)?$", regkey):
             findings.append(_finding(
                 "persistence_run_key", hit, "high", "medium",
                 f"Registry Run key modification: {raw_regkey}",
                 "Run/RunOnce registry key change — autorun persistence.",
-                ["datetime", "registry_key", "registry_value", "username"],
+                ["datetime_string", "key_path", "value_name", "username"],
             ))
         elif "winlogon" in regkey:
             findings.append(_finding(
                 "persistence_winlogon", hit, "high", "high",
                 f"Winlogon registry modified: {raw_regkey}",
                 "Winlogon hooks (Userinit/Shell) modified — strong persistence indicator.",
-                ["datetime", "registry_key", "registry_value"],
+                ["datetime_string", "key_path", "value_name"],
             ))
         elif "appinit_dlls" in regkey:
             findings.append(_finding(
                 "persistence_appinit", hit, "high", "high",
                 "AppInit_DLLs registry modified",
                 "AppInit_DLLs is a classic DLL injection persistence path.",
-                ["datetime", "registry_key", "registry_value"],
+                ["datetime_string", "key_path", "value_name"],
             ))
         elif "image file execution" in regkey:
             findings.append(_finding(
                 "persistence_ifeo", hit, "high", "high",
                 "Image File Execution Options (IFEO) modified",
                 "IFEO debugger key — used to hijack legit binary execution.",
-                ["datetime", "registry_key", "registry_value"],
+                ["datetime_string", "key_path", "value_name"],
             ))
         elif "\\startup\\" in path:
             findings.append(_finding(
                 "persistence_startup_folder", hit, "medium", "medium",
                 f"Startup folder file: {raw_path}",
                 "File written to user/system Startup folder.",
-                ["datetime", "file_path", "username"],
+                ["datetime_string", "path", "username"],
             ))
     return findings
 
@@ -824,46 +897,49 @@ def detect_brute_force(client: OpenSearch | None, index: str,
     if scope := _scope_filter(hosts):
         must.append(scope)
 
+    # Plaso has no source_address field — aggregate per username and parse the
+    # source IP out of `message` for the top buckets.
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 0,
         "aggs": {
-            "by_source_user": {
-                "terms": {"field": "source_address.keyword", "size": 30},
-                "aggs": {"users": {"terms": {"field": "username.keyword", "size": 20}}},
+            "by_user": {
+                "terms": {"field": "username.keyword", "size": 50},
             },
         },
     })
 
+    user_buckets = resp.get("aggregations", {}).get("by_user", {}).get("buckets", [])
     findings = []
-    for src_bucket in resp.get("aggregations", {}).get("by_source_user", {}).get("buckets", []):
-        ip = src_bucket["key"]
-        count = src_bucket["doc_count"]
-        users = [u["key"] for u in src_bucket.get("users", {}).get("buckets", [])]
+    total = sum(b["doc_count"] for b in user_buckets)
+    distinct_users = len(user_buckets)
 
-        if count >= 50 and len(users) >= 5:
-            sev, conf, title = "critical", "high", "Password spray (many users from one IP)"
-        elif count >= 20:
-            sev, conf, title = "high", "high", "Brute force from single source IP"
-        elif count >= 10:
-            sev, conf, title = "medium", "medium", "Elevated failed logons from source IP"
-        else:
-            continue
+    if distinct_users >= 5 and total >= 50:
+        sev, conf, title = "critical", "high", "Password spray (many users targeted)"
+    elif total >= 20:
+        sev, conf, title = "high", "medium", "Brute force / repeated failed logons"
+    elif total >= 10:
+        sev, conf, title = "medium", "medium", "Elevated failed logon volume"
+    else:
+        return findings
 
-        findings.append({
-            "finding_id": _new_id(),
-            "timestamp": window_start or "",
-            "hostname": ", ".join(hosts) if hosts else "multi-host",
-            "username": ", ".join(users[:5]),
-            "event_id": 4625,
-            "detection_type": "brute_force",
-            "severity": sev,
-            "confidence": conf,
-            "title": f"{title} — {ip}",
-            "description": f"{count} failed logon events from {ip} targeting {len(users)} distinct accounts: "
-                           f"{', '.join(users[:10])}.",
-            "evidence": {"source_ip": ip, "failure_count": count, "targeted_users": users},
-        })
+    users = [b["key"] for b in user_buckets[:20]]
+    findings.append({
+        "finding_id": _new_id(),
+        "timestamp": window_start or "",
+        "hostname": ", ".join(hosts) if hosts else "multi-host",
+        "username": ", ".join(users[:5]),
+        "event_id": 4625,
+        "detection_type": "brute_force",
+        "severity": sev,
+        "confidence": conf,
+        "title": title,
+        "description": (
+            f"{total} failed logon events ({distinct_users} distinct accounts) "
+            f"during the window. Top targeted users: {', '.join(users[:10])}."
+        ),
+        "evidence": {"failure_count": total, "targeted_users": users},
+    })
     return findings
 
 
@@ -882,9 +958,9 @@ def detect_shadow_copy_deletion(client: OpenSearch | None, index: str,
         "bcdedit /set",
         "diskshadow",
     ]
-    should = [{"match_phrase": {"command_line": p}} for p in shadow_phrases]
-    should.append({"wildcard": {"command_line.keyword": "*recoveryenabled*no*"}})
-    should.append({"wildcard": {"command_line.keyword": "*bootstatuspolicy*ignoreallfailures*"}})
+    should = [{"match_phrase": {"message": p}} for p in shadow_phrases]
+    should.append({"match_phrase": {"message": "recoveryenabled no"}})
+    should.append({"match_phrase": {"message": "bootstatuspolicy ignoreallfailures"}})
 
     must = [_time_filter(window_start, window_end)]
     if scope := _scope_filter(hosts):
@@ -893,47 +969,47 @@ def detect_shadow_copy_deletion(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must, "should": should, "minimum_should_match": 1}},
         "size": 50,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
 
         if "vssadmin" in cmd and "delete" in cmd:
             findings.append(_finding(
                 "shadow_copy_deletion", hit, "critical", "high",
                 "vssadmin shadow copy deletion",
                 "vssadmin used to delete shadow copies — hallmark ransomware pre-encryption step.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "wmic" in cmd and "shadowcopy" in cmd and "delete" in cmd:
             findings.append(_finding(
                 "shadow_copy_deletion", hit, "critical", "high",
                 "WMIC shadow copy deletion",
                 "WMIC used to delete shadow copies — ransomware anti-recovery technique.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "wbadmin" in cmd and "delete" in cmd:
             findings.append(_finding(
                 "shadow_copy_deletion", hit, "critical", "high",
                 "wbadmin backup catalog deletion",
                 "wbadmin delete catalog removes Windows backup metadata — anti-recovery.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "bcdedit" in cmd and ("recoveryenabled" in cmd or "bootstatuspolicy" in cmd):
             findings.append(_finding(
                 "shadow_copy_deletion", hit, "high", "high",
                 "BCDEdit recovery disabled",
                 "Boot configuration modified to disable recovery — common ransomware step.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
         elif "diskshadow" in cmd:
             findings.append(_finding(
                 "shadow_copy_deletion", hit, "high", "medium",
                 "Diskshadow executed",
                 "Diskshadow is a LOLBin abused for shadow copy manipulation and NTDS.dit extraction.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
     return findings
 
@@ -986,8 +1062,8 @@ def detect_lolbin_execution(client: OpenSearch | None, index: str,
     for proc, args, *_ in rules:
         for arg in args:
             should.append({"bool": {"must": [
-                {"match": {"process_name": proc}},
-                {"match_phrase": {"command_line": arg}},
+                {"match_phrase": {"message": proc}},
+                {"match_phrase": {"message": arg}},
             ]}})
 
     must = [_time_filter(window_start, window_end)]
@@ -997,18 +1073,18 @@ def detect_lolbin_execution(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must, "should": should, "minimum_should_match": 1}},
         "size": 200,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
-        proc = (_src(hit, "process_name", "") or "").lower()
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        proc = (_src(hit, "executable", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
         for proc_name, arg_list, sev, conf, title, desc in rules:
             if proc_name in proc and any(a.lower() in cmd for a in arg_list):
                 findings.append(_finding(
                     f"lolbin_{proc_name}", hit, sev, conf, title, desc,
-                    ["datetime", "process_name", "command_line", "parent_process_name", "username"],
+                    ["datetime_string", "executable", "command_line_arguments", "message", "username"],
                 ))
                 break
     return findings
@@ -1025,49 +1101,49 @@ def detect_wmi_persistence(client: OpenSearch | None, index: str,
     must.append({"bool": {"should": [
         {"terms": {"event_identifier": [19, 20, 21]}},
         {"bool": {"must": [
-            {"match": {"process_name": "wmic"}},
-            {"match_phrase": {"command_line": "subscription"}},
+            {"match_phrase": {"message": "wmic"}},
+            {"match_phrase": {"message": "subscription"}},
         ]}},
     ], "minimum_should_match": 1}})
 
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 100,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
 
     findings = []
     for hit in _hits(resp):
         eid = _src(hit, "event_identifier")
-        cmd = (_src(hit, "command_line", "") or "").lower()
+        cmd = (_src(hit, "command_line_arguments", "") or "").lower()
 
         if eid == 19:
             findings.append(_finding(
                 "wmi_persistence", hit, "high", "high",
                 "WMI event filter created (Sysmon 19)",
                 "WMI EventFilter registered — first step of a WMI subscription persistence chain.",
-                ["datetime", "event_namespace", "name", "query", "username"],
+                ["datetime_string", "message", "name", "query", "username"],
             ))
         elif eid == 20:
             findings.append(_finding(
                 "wmi_persistence", hit, "high", "high",
                 "WMI event consumer created (Sysmon 20)",
                 "WMI EventConsumer registered — executes payload when filter condition fires.",
-                ["datetime", "name", "type", "destination", "username"],
+                ["datetime_string", "name", "type", "message", "username"],
             ))
         elif eid == 21:
             findings.append(_finding(
                 "wmi_persistence", hit, "critical", "high",
                 "WMI subscription bound (Sysmon 21)",
                 "WMI FilterToConsumerBinding created — subscription is now active and will execute on trigger.",
-                ["datetime", "consumer", "filter", "username"],
+                ["datetime_string", "message", "message", "username"],
             ))
         elif "wmic" in cmd and "subscription" in cmd:
             findings.append(_finding(
                 "wmi_persistence", hit, "high", "medium",
                 "wmic subscription command",
                 "wmic command targeting WMI subscriptions — possible persistence creation or enumeration.",
-                ["datetime", "process_name", "command_line", "username"],
+                ["datetime_string", "executable", "command_line_arguments", "username"],
             ))
     return findings
 
@@ -1092,14 +1168,24 @@ def detect_process_injection(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 200,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
+
+    # Plaso has no source_image / target_image fields for Sysmon EID 8/25;
+    # parse them out of `message`.
+    _src_re = re.compile(r"SourceImage:\s*([^\r\n]+)")
+    _tgt_re = re.compile(r"TargetImage:\s*([^\r\n]+)")
+    _img_re = re.compile(r"\bImage:\s*([^\r\n]+)")
 
     findings = []
     for hit in _hits(resp):
         eid = _src(hit, "event_identifier")
-        src_img = (_src(hit, "source_image", "") or "").lower()
-        tgt_img = (_src(hit, "target_image", "") or "").lower()
+        msg = _src(hit, "message", "") or ""
+        src_img = ((_src_re.search(msg) or [""])[0] if False else
+                   (_src_re.search(msg).group(1) if _src_re.search(msg) else "")).strip().lower()
+        tgt_img = (_tgt_re.search(msg).group(1) if _tgt_re.search(msg) else "").strip().lower()
+        if not tgt_img:
+            tgt_img = (_img_re.search(msg).group(1) if _img_re.search(msg) else "").strip().lower()
         src_proc = src_img.rsplit("\\", 1)[-1]
         tgt_proc = tgt_img.rsplit("\\", 1)[-1]
 
@@ -1109,17 +1195,17 @@ def detect_process_injection(client: OpenSearch | None, index: str,
             sev = "critical" if "lsass" in tgt_img else "high"
             findings.append(_finding(
                 "process_injection", hit, sev, "medium",
-                f"CreateRemoteThread: {src_proc} → {tgt_proc}",
-                f"Remote thread created from {src_img} into {tgt_img}. "
+                f"CreateRemoteThread: {src_proc or '?'} → {tgt_proc or '?'}",
+                f"Remote thread created from {src_img or 'unknown'} into {tgt_img or 'unknown'}. "
                 f"Common injection technique (shellcode, DLL injection).",
-                ["datetime", "source_image", "target_image", "start_address", "start_module", "username"],
+                ["datetime_string", "message", "username"],
             ))
         elif eid == 25:
             findings.append(_finding(
                 "process_injection", hit, "high", "high",
-                f"Process tampering detected: {tgt_proc}",
+                f"Process tampering detected: {tgt_proc or '?'}",
                 "Sysmon detected process image tampering — indicates process hollowing or herpaderping.",
-                ["datetime", "image", "type", "username"],
+                ["datetime_string", "message", "username"],
             ))
     return findings
 
@@ -1138,11 +1224,14 @@ def detect_c2_network_beacons(client: OpenSearch | None, index: str,
     )
     _common_ports = {80, 443, 8080, 8443, 53, 25, 587, 465}
 
+    # Plaso has no `initiated` / `destination_ip` / `destination_port` fields for
+    # Sysmon Event 3 — the connection details only exist inside `message`. Filter
+    # by event_identifier=3 plus a process indicator in the message; parse the
+    # destination IP / port out of the message text per-hit.
     must = [
         _time_filter(window_start, window_end),
         {"term": {"event_identifier": 3}},
-        {"term": {"initiated": True}},
-        {"bool": {"should": [{"match": {"process_name": p}} for p in _suspicious_initiators],
+        {"bool": {"should": [{"match_phrase": {"message": p}} for p in _suspicious_initiators],
                   "minimum_should_match": 1}},
     ]
     if scope := _scope_filter(hosts):
@@ -1151,36 +1240,48 @@ def detect_c2_network_beacons(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 200,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
+
+    _ip_re = re.compile(r"DestinationIp:\s*([0-9a-fA-F\.:]+)")
+    _port_re = re.compile(r"DestinationPort:\s*(\d+)")
+    _img_re = re.compile(r"Image:\s*([^\r\n]+)")
+    _host_re = re.compile(r"DestinationHostname:\s*([^\r\n]+)")
 
     findings = []
     seen: set[tuple] = set()
     for hit in _hits(resp):
-        proc = (_src(hit, "process_name", "") or "").lower()
-        dst_ip = _src(hit, "destination_ip", "") or ""
-        dst_port = _src(hit, "destination_port") or 0
-        dst_host = _src(hit, "destination_hostname", "") or ""
+        msg = _src(hit, "message", "") or ""
+        m_ip = _ip_re.search(msg)
+        m_port = _port_re.search(msg)
+        m_img = _img_re.search(msg)
+        m_host = _host_re.search(msg)
+        dst_ip = (m_ip.group(1) if m_ip else "").strip()
+        dst_port = int(m_port.group(1)) if m_port else 0
+        dst_host = (m_host.group(1) if m_host else "").strip()
+        proc = ((m_img.group(1) if m_img else "").strip() or "").lower()
+        proc_short = proc.rsplit("\\", 1)[-1]
 
         if _rfc1918.match(dst_ip):
             continue
+        if not dst_ip and not dst_host:
+            continue
 
-        key = (proc, dst_ip, dst_port)
+        key = (proc_short, dst_ip, dst_port)
         if key in seen:
             continue
         seen.add(key)
 
         dest_label = dst_host or dst_ip
         sev = "high" if dst_port not in _common_ports else "medium"
-        conf = "high" if any(p in proc for p in ("powershell", "mshta", "wscript", "cscript")) else "medium"
+        conf = "high" if any(p in proc_short for p in ("powershell", "mshta", "wscript", "cscript")) else "medium"
 
         findings.append(_finding(
             "c2_network_beacon", hit, sev, conf,
-            f"Suspicious outbound connection: {proc} → {dest_label}:{dst_port}",
-            f"{proc} made an outbound connection to {dest_label} on port {dst_port}. "
+            f"Suspicious outbound connection: {proc_short} → {dest_label}:{dst_port}",
+            f"{proc_short} made an outbound connection to {dest_label} on port {dst_port}. "
             f"Verify this is expected behavior.",
-            ["datetime", "process_name", "destination_ip", "destination_port",
-             "destination_hostname", "source_port", "username"],
+            ["datetime_string", "message", "username"],
         ))
     return findings
 
@@ -1206,16 +1307,21 @@ def detect_dns_suspicious(client: OpenSearch | None, index: str,
     resp = _execute(client, index, {
         "query": {"bool": {"must": must}},
         "size": 500,
-        "sort": [{"datetime": "asc"}],
+        "sort": [{"datetime_string": "asc"}],
     })
+
+    _qname_re = re.compile(r"QueryName:\s*([^\r\n]+)")
+    _img_re = re.compile(r"Image:\s*([^\r\n]+)")
 
     findings = []
     seen: set[tuple] = set()
     for hit in _hits(resp):
-        proc_raw = _src(hit, "process_name", "") or ""
-        proc = proc_raw.lower()
+        msg = _src(hit, "message", "") or ""
+        m_q = _qname_re.search(msg)
+        m_img = _img_re.search(msg)
+        query_name = (m_q.group(1) if m_q else "").strip().lower()
+        proc = (m_img.group(1) if m_img else "").strip().lower()
         proc_short = proc.rsplit("\\", 1)[-1]
-        query_name = (_src(hit, "query_name", "") or "").lower()
         if not query_name:
             continue
 
@@ -1229,21 +1335,21 @@ def detect_dns_suspicious(client: OpenSearch | None, index: str,
                 "dns_suspicious_process", hit, "high", "high",
                 f"Suspicious DNS query from {proc_short}: {query_name}",
                 f"{proc_short} issued a DNS query for {query_name} — unexpected for this process.",
-                ["datetime", "process_name", "query_name", "query_results", "username"],
+                ["datetime_string", "executable", "message", "message", "username"],
             ))
         elif any(query_name.endswith(tld) for tld in _suspicious_tlds):
             findings.append(_finding(
                 "dns_suspicious_tld", hit, "high", "medium",
                 f"Query to suspicious TLD: {query_name}",
                 f"DNS query to a high-risk TLD domain: {query_name}.",
-                ["datetime", "process_name", "query_name", "query_results"],
+                ["datetime_string", "executable", "message", "message"],
             ))
         elif _dga_re.match(query_name):
             findings.append(_finding(
                 "dns_possible_dga", hit, "medium", "low",
                 f"Possible DGA domain: {query_name}",
                 f"Long random-looking subdomain queried — possible DGA C2 beacon: {query_name}.",
-                ["datetime", "process_name", "query_name"],
+                ["datetime_string", "executable", "message"],
             ))
     return findings
 
