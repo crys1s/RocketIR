@@ -30,6 +30,24 @@ from agent_tools import dispatch, tools_for_openai
 
 litellm.set_verbose = False   # silence LiteLLM debug chatter
 
+# ─── Langfuse observability ────────────────────────────────────────────────────
+# Enabled automatically when LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are set.
+# Optional: LANGFUSE_HOST (defaults to https://cloud.langfuse.com).
+def _init_langfuse():
+    if not (os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+        return False
+    try:
+        import langfuse  # noqa: F401  (presence check; LiteLLM imports it via callback)
+    except ImportError:
+        print("\033[93m  Langfuse keys set but `langfuse` package not installed. "
+              "Run: pip install langfuse\033[0m")
+        return False
+    litellm.success_callback = list({*(litellm.success_callback or []), "langfuse"})
+    litellm.failure_callback = list({*(litellm.failure_callback or []), "langfuse"})
+    return True
+
+LANGFUSE_ENABLED = _init_langfuse()
+
 # ─── Config ────────────────────────────────────────────────────────────────────
 
 OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "localhost")
@@ -74,6 +92,9 @@ def banner():
 |   log2timeline / OpenSearch  x  LiteLLM multi-provider          |
 +==================================================================+"""))
     print(c(C.DIM, f"  Model: {model_display}  |  Provider: {provider}"))
+    if LANGFUSE_ENABLED:
+        host = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
+        print(c(C.DIM, f"  Langfuse tracing: enabled ({host})"))
 
 def rule(char="-", width=68):
     print(c(C.DIM, char * width))
@@ -379,13 +400,24 @@ def run_turn(case: Case, user_msg: str, history: list,
         system_prompt = build_system_prompt(case)
         full_messages = [{"role": "system", "content": system_prompt}] + messages
 
+        completion_kwargs = {
+            "model": MODEL,
+            "max_tokens": MAX_TOKENS,
+            "tools": TOOLS,
+            "messages": full_messages,
+        }
+        if LANGFUSE_ENABLED:
+            completion_kwargs["metadata"] = {
+                "trace_name": f"rocketir-{case.current_phase}",
+                "trace_user_id": case.case_id,
+                "session_id": case.case_id,
+                "tags": [f"phase:{case.current_phase}",
+                         f"mode:{case.interaction_mode}",
+                         f"case:{case.case_name}"],
+            }
+
         try:
-            response = litellm.completion(
-                model=MODEL,
-                max_tokens=MAX_TOKENS,
-                tools=TOOLS,
-                messages=full_messages,
-            )
+            response = litellm.completion(**completion_kwargs)
         except litellm.exceptions.AuthenticationError as e:
             print(c(C.RED, f"\n  Authentication error: {e}"))
             print(c(C.DIM, f"  Check the API key for model: {MODEL}"))

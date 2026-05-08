@@ -1,2 +1,4 @@
 litellm>=1.83.0
 opensearch-py>=2.4.0
+langfuse>=2.50.0
+
