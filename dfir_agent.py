@@ -190,13 +190,13 @@ NO FIELD EXISTS for any of these — match against `message` instead:
   image, initiated, query_name, service_name, hash_md5
 
 Query construction rules
-  • Time window: `{"range": {"datetime_string": {"gte": "<ISO>", "lte": "<ISO>"}}}`
-  • Sort: `[{"datetime_string": "asc"}]`
-  • Host filter: `{"terms": {"hostname.keyword": ["HOST1", "HOST2"]}}`
-  • Event ID: `{"term": {"event_identifier": 4624}}`
-  • Process / command-line / Sysmon fields: `{"match_phrase": {"message": "<exact substring>"}}`
-  • Registry key wildcard: `{"wildcard": {"key_path.keyword": "*\\Run"}}`
-  • Hash lookup: `{"term": {"sha256_hash": "<hex>"}}` or `{"term": {"sha1.keyword": "<hex>"}}`
+  • Time window: `{{"range": {{"datetime_string": {{"gte": "<ISO>", "lte": "<ISO>"}}}}}}`
+  • Sort: `[{{"datetime_string": "asc"}}]`
+  • Host filter: `{{"terms": {{"hostname.keyword": ["HOST1", "HOST2"]}}}}`
+  • Event ID: `{{"term": {{"event_identifier": 4624}}}}`
+  • Process / command-line / Sysmon fields: `{{"match_phrase": {{"message": "<exact substring>"}}}}`
+  • Registry key wildcard: `{{"wildcard": {{"key_path.keyword": "*\\Run"}}}}`
+  • Hash lookup: `{{"term": {{"sha256_hash": "<hex>"}}}}` or `{{"term": {{"sha1.keyword": "<hex>"}}}}`
 ╚══════════════════════════════════════════════════════════════════════════╝
 
 INVESTIGATION PRINCIPLES:
