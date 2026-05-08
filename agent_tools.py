@@ -416,7 +416,7 @@ TOOLS = [
     },
     {
         "name": "run_triage_sweep",
-        "description": "PHASE 2 — Run the full battery of DFIR detections in parallel against the case window and host scope. Detections include: log_clearing, user_account_changes, ad_attacks, remote_management_tools, file_transfer_tools, suspicious_powershell, suspicious_logins, amcache_shimcache, suspicious_installs, credential_dumping, lateral_movement, persistence, brute_force.",
+        "description": "PHASE 2 — Run the full battery of DFIR detections in parallel against the case window and host scope. Detections include: log_clearing, user_account_changes, ad_attacks, remote_management_tools, file_transfer_tools, suspicious_powershell, suspicious_logins, amcache_shimcache, suspicious_installs, credential_dumping, lateral_movement, persistence, brute_force, shadow_copy_deletion, lolbin_execution, wmi_persistence, process_injection, c2_network_beacons, dns_suspicious.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -621,3 +621,20 @@ def dispatch(name: str, inputs: dict, case: Case,
     if not fn:
         return {"error": f"Unknown tool: {name}"}
     return fn()
+
+
+# ───────────────────────── OpenAI schema converter ─────────────────────────
+
+def tools_for_openai() -> list:
+    """Convert Anthropic tool schemas to OpenAI function-calling format."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool.get("input_schema", {"type": "object", "properties": {}}),
+            },
+        }
+        for tool in TOOLS
+    ]

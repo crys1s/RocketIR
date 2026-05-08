@@ -4,10 +4,11 @@ RocketIR v1 — Plan-and-Execute with phase awareness.
 
 Architecture:
   - Persistent Case state (JSON on disk)
-  - Phased investigation: scoping → triage → pivot → reporting
+  - Phased investigation: scoping -> triage -> pivot -> reporting
   - Configurable human checkpoints
   - Auto-pivot on lateral movement (with notification)
   - Structured findings, not raw log dumps
+  - Provider-agnostic via LiteLLM (Anthropic, OpenAI, Azure, Gemini, ...)
 """
 
 from __future__ import annotations
@@ -19,25 +20,34 @@ import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
-import anthropic
+import litellm
 from opensearchpy import OpenSearch, ConnectionError as OSConnectionError
 
 from case_state import (
     Case, save_case, load_case, list_cases, new_case,
 )
-from agent_tools import TOOLS, dispatch
+from agent_tools import dispatch, tools_for_openai
 
+litellm.set_verbose = False   # silence LiteLLM debug chatter
 
 # ─── Config ────────────────────────────────────────────────────────────────────
 
-OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "localhost")
-OPENSEARCH_PORT = int(os.getenv("OPENSEARCH_PORT", "9201"))
+OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "localhost")
+OPENSEARCH_PORT  = int(os.getenv("OPENSEARCH_PORT", "9201"))
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "pilot*")
-OPENSEARCH_USER = os.getenv("OPENSEARCH_USER", "admin")
-OPENSEARCH_PASS = os.getenv("OPENSEARCH_PASS", "")
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-MODEL = "claude-sonnet-4-6"
+OPENSEARCH_USER  = os.getenv("OPENSEARCH_USER", "admin")
+OPENSEARCH_PASS  = os.getenv("OPENSEARCH_PASS", "StrongPassword123!")
+
+# Any LiteLLM model string works here, e.g.:
+#   anthropic/claude-sonnet-4-6   (default)
+#   gpt-4o
+#   azure/gpt-4o
+#   gemini/gemini-1.5-pro
+#   ollama/llama3
+MODEL      = os.getenv("ROCKETIR_MODEL", "anthropic/claude-sonnet-4-6")
 MAX_TOKENS = 8000
+
+TOOLS = tools_for_openai()   # single OpenAI-format schema — LiteLLM translates for each provider
 
 # ─── Colors ────────────────────────────────────────────────────────────────────
 
@@ -56,19 +66,40 @@ def c(color: str, text: str) -> str:
     return f"{color}{text}{C.RESET}"
 
 def banner():
+    provider = MODEL.split("/")[0] if "/" in MODEL else "openai"
+    model_display = MODEL
     print(c(C.CYAN + C.BOLD, """
-╔══════════════════════════════════════════════════════════════════╗
-║   RocketIR v1 — Plan-and-Execute Investigation Orchestrator      ║
-║   log2timeline / OpenSearch  ·  claude-sonnet-4-6 + tool use                   ║
-╚══════════════════════════════════════════════════════════════════╝"""))
++==================================================================+
+|   RocketIR v1 - Plan-and-Execute Investigation Orchestrator      |
+|   log2timeline / OpenSearch  x  LiteLLM multi-provider          |
++==================================================================+"""))
+    print(c(C.DIM, f"  Model: {model_display}  |  Provider: {provider}"))
 
-def rule(char="─", width=68):
+def rule(char="-", width=68):
     print(c(C.DIM, char * width))
+
+# ─── API key validation ─────────────────────────────────────────────────────────
+
+def validate_api_key():
+    """Warn early if the relevant API key is missing for the chosen model."""
+    provider = MODEL.split("/")[0].lower() if "/" in MODEL else "openai"
+    key_map = {
+        "anthropic": ("ANTHROPIC_API_KEY", "sk-ant-..."),
+        "openai":    ("OPENAI_API_KEY",    "sk-proj-..."),
+        "azure":     ("AZURE_API_KEY",     "<azure-key>"),
+        "gemini":    ("GEMINI_API_KEY",    "<gemini-key>"),
+        "cohere":    ("COHERE_API_KEY",    "<cohere-key>"),
+    }
+    if provider in key_map:
+        env_var, example = key_map[provider]
+        if not os.getenv(env_var):
+            print(c(C.RED, f"\n  ROCKETIR_MODEL is set to '{MODEL}' but {env_var} is not set."))
+            print(c(C.DIM,  f"  export {env_var}={example}"))
+            sys.exit(1)
 
 # ─── OpenSearch ────────────────────────────────────────────────────────────────
 
-def build_os_client(retries: int = 3, retry_delay: float = 3.0) -> OpenSearch:
-    import time
+def build_os_client() -> OpenSearch:
     kwargs = {
         "hosts": [{"host": OPENSEARCH_HOST, "port": OPENSEARCH_PORT}],
         "use_ssl": True,
@@ -78,25 +109,24 @@ def build_os_client(retries: int = 3, retry_delay: float = 3.0) -> OpenSearch:
     if OPENSEARCH_USER:
         kwargs["http_auth"] = (OPENSEARCH_USER, OPENSEARCH_PASS)
     client = OpenSearch(**kwargs)
-
-    for attempt in range(1, retries + 1):
-        try:
-            info = client.info()
-            print(c(C.GREEN, f"✓ Connected to OpenSearch {info['version']['number']} "
-                             f"(cluster: {info['cluster_name']})"))
-            return client
-        except Exception as e:
-            if attempt < retries:
-                print(c(C.YELLOW, f"⚠ Connection attempt {attempt}/{retries} failed: {e}"))
-                print(c(C.DIM, f"  Retrying in {retry_delay:.0f}s..."))
-                time.sleep(retry_delay)
-            else:
-                print(c(C.RED, f"\n✗ OpenSearch unreachable after {retries} attempts."))
-                print(c(C.RED, f"  Last error: {e}"))
-                print(c(C.DIM, f"  Host:  {OPENSEARCH_HOST}:{OPENSEARCH_PORT}"))
-                print(c(C.DIM, f"  Index: {OPENSEARCH_INDEX}"))
-                print(c(C.DIM,  "  Check OPENSEARCH_HOST / OPENSEARCH_PORT / OPENSEARCH_USER / OPENSEARCH_PASS."))
-                sys.exit(1)
+    try:
+        info = client.info()
+        print(c(C.GREEN, f"  Connected to OpenSearch {info['version']['number']} "
+                         f"(cluster: {info['cluster_name']})"))
+        return client
+    except OSConnectionError as e:
+        print(c(C.RED, f"\n  Cannot reach OpenSearch at {OPENSEARCH_HOST}:{OPENSEARCH_PORT}"))
+        print(c(C.RED, f"  Error: {e}"))
+        print(c(C.DIM,  "  Things to check:"))
+        print(c(C.DIM,  "    - Is the OpenSearch service running?"))
+        print(c(C.DIM,  "    - Are OPENSEARCH_HOST / OPENSEARCH_PORT set correctly?"))
+        print(c(C.DIM,  "    - Is the network/firewall allowing the connection?"))
+        print(c(C.DIM, f"    - Current settings: {OPENSEARCH_HOST}:{OPENSEARCH_PORT} (index: {OPENSEARCH_INDEX})"))
+        sys.exit(1)
+    except Exception as e:
+        print(c(C.RED, f"\n  OpenSearch connection error: {e}"))
+        print(c(C.DIM,  "  Check your OPENSEARCH_HOST, OPENSEARCH_PORT, OPENSEARCH_USER and OPENSEARCH_PASS."))
+        sys.exit(1)
 
 # ─── Phase prompts ─────────────────────────────────────────────────────────────
 
@@ -112,18 +142,23 @@ The data contains Windows Event Logs and forensic artifacts. Common fields:
 
 INVESTIGATION PRINCIPLES:
 1. Plan before acting. State your reasoning. Then call tools to execute the plan.
-2. Run detections in PARALLEL when possible — Claude tool use supports issuing multiple tool calls in one turn.
+2. Run detections in PARALLEL when possible - issue multiple function calls in one turn.
 3. After getting findings, ALWAYS narrate the forensic interpretation: what happened, what to do next.
 4. Score severity (critical/high/medium/low) and confidence (high/medium/low) for every finding.
 5. AUTO-PIVOT on lateral movement: when you find a logon or network event referencing a new host, call pivot_to_host to expand scope and triage that host immediately.
 6. When you find a suspicious action, call pivot_to_user to identify everything that user did and what other hosts they touched.
-7. Maintain the case timeline mentally — the goal is to reconstruct an attack chain in chronological order.
+7. Maintain the case timeline mentally - the goal is to reconstruct an attack chain in chronological order.
 8. Only call request_human_input when:
    - You have AMBIGUOUS findings the human must judge (true positive vs benign)
    - You're at a major decision point (close case, expand scope significantly, change phase)
    - Or {interaction_mode} dictates a checkpoint here.
-9. NEVER fabricate findings — if a tool returns no results or demo_mode, say so honestly and explain what the result WOULD reveal.
-10. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool — its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
+9. NEVER fabricate findings - if a tool returns no results, say so honestly and explain what the result WOULD reveal.
+10. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool - its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
+
+PERMISSIONS:
+- You have full, pre-authorised access to OpenSearch. Never ask for permission to run a query, detection, or search - just execute it.
+- All 16 tools are available and authorised for use at any time without asking.
+- Do not pause to confirm before running searches, detections, or pivots unless {interaction_mode} explicitly requires it.
 
 PHASE: {phase}
 {phase_guidance}
@@ -139,16 +174,16 @@ PHASE_GUIDANCE = {
 - Confirm the incident time window (from the user's initial input or by asking)
 - Confirm the initial host(s) of interest
 - Set the time window (set_incident_window) and initial scope (add_host_to_scope)
-- If the user provided a Hayabusa scan directory, call scan_hayabusa_directory first to preview it, then import_hayabusa_scan to load detections. Hayabusa data can also INFORM the time window (look at min/max timestamps) and host scope (Hayabusa flagged hosts) — use it to fill scoping gaps.
+- If the user provided a Hayabusa scan directory, call scan_hayabusa_directory first to preview it, then import_hayabusa_scan to load detections. Hayabusa data can also INFORM the time window (look at min/max timestamps) and host scope (Hayabusa flagged hosts) - use it to fill scoping gaps.
 - Then call advance_phase('triage') to move forward.
 
 If the user has already given enough info, set the window and scope yourself and proceed. Don't over-ask.""",
 
     "triage": """In triage, you must:
-- If a Hayabusa import has not yet happened and the user provided a path, do that first — Hayabusa Sigma rule hits are HIGH-VALUE prioritized detections that take precedence over raw heuristics.
+- If a Hayabusa import has not yet happened and the user provided a path, do that first.
 - Run the full battery of detections via run_triage_sweep
-- Detections cover: log clearing, account changes, AD attacks, RMM tools, file transfer/exfil tools, suspicious PowerShell, all logon types, AmCache/ShimCache, installs, credential dumping, lateral movement, persistence, brute force.
-- After the sweep, summarize findings by severity and propose top items to investigate. Hayabusa findings are tagged "[Hayabusa]" in the title — give them weight as ground-truth Sigma matches.
+- Detections cover: log clearing, account changes, AD attacks, RMM tools, file transfer/exfil tools, suspicious PowerShell, all logon types, AmCache/ShimCache, installs, credential dumping, lateral movement, persistence, brute force, shadow copy deletion, LOLBin execution, WMI persistence, process injection (Sysmon 8/25), C2 network beacons (Sysmon 3), suspicious DNS queries (Sysmon 22).
+- After the sweep, summarize findings by severity and propose top items to investigate. Hayabusa findings are tagged "[Hayabusa]" in the title.
 - Then call advance_phase('pivot') to begin pivot/expansion phase.""",
 
     "pivot": """In pivot phase, you must:
@@ -169,7 +204,7 @@ If the user has already given enough info, set the window and scope yourself and
 
 INTERACTION_GUIDANCE = {
     "finding": "After EACH significant finding, call request_human_input to confirm or dismiss.",
-    "phase":   "Call request_human_input only when a phase boundary is reached (scoping→triage, triage→pivot, etc).",
+    "phase":   "Call request_human_input only when a phase boundary is reached.",
     "major":   "Call request_human_input only at MAJOR decisions: closing the case, scope expansion >3 new hosts.",
     "manual":  "Do NOT auto-pause. Run autonomously until done. Human will interrupt when needed.",
 }
@@ -185,11 +220,10 @@ def build_system_prompt(case: Case) -> str:
 # ─── Display helpers ───────────────────────────────────────────────────────────
 
 def print_tool_call(name: str, inputs: dict):
-    label = c(C.PURPLE, f"  ⚙  {name}")
     if name == "request_human_input":
-        return  # Handled separately
+        return
+    label = c(C.PURPLE, f"  *  {name}")
     if inputs:
-        # Compact display
         compact = {k: (v if not isinstance(v, dict) else "{...}")
                    for k, v in inputs.items() if k not in ("query", "evidence")}
         if compact:
@@ -202,35 +236,33 @@ def print_tool_result(name: str, result: dict):
         return
     status = result.get("status", "?")
     if status == "error":
-        print(c(C.RED, f"     ✗ {result.get('message', 'error')}"))
-    elif status == "demo_mode":
-        print(c(C.YELLOW, "     ⚠ demo mode (no live cluster)"))
+        print(c(C.RED, f"     x {result.get('message', 'error')}"))
     elif "summary" in result:
         total = result.get("total_new_findings", 0)
-        print(c(C.GREEN, f"     ✓ {total} new findings"))
+        print(c(C.GREEN, f"     + {total} new findings"))
         for det, s in result.get("summary", {}).items():
             n = s.get("count", 0) if isinstance(s, dict) else 0
             if n > 0:
-                print(c(C.DIM, f"        • {det}: {n}"))
+                print(c(C.DIM, f"        - {det}: {n}"))
     elif "finding_id" in result:
-        print(c(C.GREEN, f"     ✓ {result.get('finding_id')}"))
+        print(c(C.GREEN, f"     + {result.get('finding_id')}"))
     elif "total" in result:
-        print(c(C.GREEN, f"     ✓ {result['total']} hits"))
+        print(c(C.GREEN, f"     + {result['total']} hits"))
     elif "new_findings" in result:
-        print(c(C.GREEN, f"     ✓ host {result.get('hostname')} triaged — "
+        print(c(C.GREEN, f"     + host {result.get('hostname')} triaged - "
                          f"{result['new_findings']} findings"))
     elif "events_total" in result:
         new_hosts = result.get("new_hosts_added_to_scope", [])
-        msg = f"     ✓ {result['events_total']} events"
+        msg = f"     + {result['events_total']} events"
         if new_hosts:
-            msg += c(C.YELLOW, f" — auto-added hosts: {', '.join(new_hosts)}")
+            msg += c(C.YELLOW, f" - auto-added hosts: {', '.join(new_hosts)}")
         print(c(C.GREEN, msg))
     else:
-        print(c(C.GREEN, f"     ✓ ok"))
+        print(c(C.GREEN, "     + ok"))
 
 
 def print_response(text: str):
-    if not text.strip():
+    if not text or not text.strip():
         return
     rule()
     for para in text.split("\n"):
@@ -244,7 +276,7 @@ def print_response(text: str):
             print(c(C.BLUE + C.BOLD, para))
         elif "critical" in s.lower() and any(k in s.lower() for k in ["finding", "severity", "alert"]):
             print(c(C.RED + C.BOLD, para))
-        elif s.startswith("- ") or s.startswith("* ") or s.startswith("• "):
+        elif s.startswith("- ") or s.startswith("* "):
             print(c(C.DIM, "  ") + para)
         elif len(para) > 100:
             print(textwrap.fill(para, width=100, subsequent_indent="  "))
@@ -255,7 +287,7 @@ def print_response(text: str):
 
 def prompt_human(question: str, context: str = "", options: list = None) -> str:
     print()
-    print(c(C.YELLOW + C.BOLD, "═══ HUMAN INPUT NEEDED ═══"))
+    print(c(C.YELLOW + C.BOLD, "=== HUMAN INPUT NEEDED ==="))
     if context:
         print(c(C.DIM, f"Context: {context}"))
     print(c(C.YELLOW, f"\n  {question}"))
@@ -275,72 +307,79 @@ def prompt_human(question: str, context: str = "", options: list = None) -> str:
 # ─── Agent loop ────────────────────────────────────────────────────────────────
 
 def run_turn(case: Case, user_msg: str, history: list,
-             client: OpenSearch, connected: bool,
-             anthropic_client: anthropic.Anthropic) -> Case:
+             os_client: OpenSearch) -> Case:
     """Run one complete agent turn (potentially many tool calls)."""
 
     history.append({"role": "user", "content": user_msg})
     messages = list(history)
     safety_iter = 0
-    MAX_ITERS = 25  # safety cap on tool-use iterations per turn
+    MAX_ITERS = 25
 
     while safety_iter < MAX_ITERS:
         safety_iter += 1
         system_prompt = build_system_prompt(case)
+        full_messages = [{"role": "system", "content": system_prompt}] + messages
 
         try:
-            response = anthropic_client.messages.create(
+            response = litellm.completion(
                 model=MODEL,
                 max_tokens=MAX_TOKENS,
-                system=system_prompt,
                 tools=TOOLS,
-                messages=messages,
+                messages=full_messages,
             )
-        except anthropic.APIError as e:
-            print(c(C.RED, f"\n✗ Anthropic API error: {e}"))
+        except litellm.exceptions.AuthenticationError as e:
+            print(c(C.RED, f"\n  Authentication error: {e}"))
+            print(c(C.DIM, f"  Check the API key for model: {MODEL}"))
+            return case
+        except Exception as e:
+            print(c(C.RED, f"\n  LLM API error: {e}"))
             return case
 
-        # Print any reasoning text immediately
-        for block in response.content:
-            if hasattr(block, "text") and block.text:
-                print_response(block.text)
+        message = response.choices[0].message
+        finish_reason = response.choices[0].finish_reason
 
-        if response.stop_reason == "end_turn":
-            history.append({"role": "assistant", "content": response.content})
+        if message.content:
+            print_response(message.content)
+
+        if finish_reason == "stop":
+            history.append({"role": "assistant", "content": message.content or ""})
             return case
 
-        if response.stop_reason == "tool_use":
-            tool_results = []
+        if finish_reason == "tool_calls":
+            tool_calls = message.tool_calls or []
+            tool_results: list[dict] = []
             human_input_needed = None
 
-            print(c(C.PURPLE + C.BOLD, "\n  ── tool execution ──"))
-            for block in response.content:
-                if block.type != "tool_use":
-                    continue
-                print_tool_call(block.name, block.input)
+            print(c(C.PURPLE + C.BOLD, "\n  -- tool execution --"))
+            for tc in tool_calls:
+                name = tc.function.name
+                try:
+                    inputs = json.loads(tc.function.arguments)
+                except json.JSONDecodeError:
+                    inputs = {}
 
-                # Special handling: human input
-                if block.name == "request_human_input":
-                    human_input_needed = (block, block.input)
-                    # Continue collecting other tool calls in this turn first
+                print_tool_call(name, inputs)
+
+                if name == "request_human_input":
+                    human_input_needed = (tc, inputs)
                     continue
 
                 try:
-                    result = dispatch(block.name, block.input,
-                                      case, client if connected else None, OPENSEARCH_INDEX)
+                    result = dispatch(name, inputs,
+                                      case, os_client,
+                                      OPENSEARCH_INDEX)
                 except Exception as e:
                     result = {"status": "error", "message": str(e)}
 
-                print_tool_result(block.name, result)
+                print_tool_result(name, result)
                 tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
+                    "role": "tool",
+                    "tool_call_id": tc.id,
                     "content": json.dumps(result, default=str)[:12000],
                 })
 
-            # Now handle human input if requested
             if human_input_needed:
-                block, inputs = human_input_needed
+                tc, inputs = human_input_needed
                 answer = prompt_human(
                     inputs.get("question", "?"),
                     inputs.get("context", ""),
@@ -354,20 +393,33 @@ def run_turn(case: Case, user_msg: str, history: list,
                 )
                 save_case(case)
                 tool_results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
+                    "role": "tool",
+                    "tool_call_id": tc.id,
                     "content": json.dumps({"status": "ok", "human_answer": answer}),
                 })
 
-            messages.append({"role": "assistant", "content": response.content})
-            messages.append({"role": "user", "content": tool_results})
+            messages.append({
+                "role": "assistant",
+                "content": message.content,
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments,
+                        },
+                    }
+                    for tc in tool_calls
+                ],
+            })
+            messages.extend(tool_results)
             continue
 
-        # max_tokens or any other stop reason
-        history.append({"role": "assistant", "content": response.content})
+        history.append({"role": "assistant", "content": message.content or ""})
         return case
 
-    print(c(C.YELLOW, f"\n⚠ Hit max iterations ({MAX_ITERS}) for this turn."))
+    print(c(C.YELLOW, f"\n  Hit max iterations ({MAX_ITERS}) for this turn."))
     return case
 
 # ─── Case selection ────────────────────────────────────────────────────────────
@@ -381,7 +433,7 @@ def select_or_create_case() -> Case:
         for i, ci in enumerate(cases[:10], 1):
             print(f"  [{c(C.CYAN, str(i))}] {ci['case_name']:<40} "
                   f"{c(C.DIM, ci['phase']):<20} "
-                  f"{c(C.PURPLE, str(ci['findings'])+ ' findings')}")
+                  f"{c(C.PURPLE, str(ci['findings']) + ' findings')}")
         print(f"  [{c(C.GREEN, 'n')}] Create new case")
     else:
         print(c(C.DIM, "  No existing cases. Creating new one.\n"))
@@ -397,12 +449,11 @@ def select_or_create_case() -> Case:
     if choice.isdigit() and 1 <= int(choice) <= len(cases):
         return load_case(cases[int(choice) - 1]["case_id"])
 
-    # Try to match case_id directly
-    matching = [c for c in cases if c["case_id"].startswith(choice)]
+    matching = [ci for ci in cases if ci["case_id"].startswith(choice)]
     if matching:
         return load_case(matching[0]["case_id"])
 
-    print(c(C.YELLOW, "Invalid selection — creating new case."))
+    print(c(C.YELLOW, "Invalid selection - creating new case."))
     return new_case(f"Investigation {datetime.now().strftime('%Y-%m-%d %H:%M')}")
 
 # ─── REPL ──────────────────────────────────────────────────────────────────────
@@ -415,6 +466,7 @@ Commands:
   hosts                      List hosts in scope
   phase <name>               Manually advance phase (scoping/triage/pivot/reporting/closed)
   mode <interaction>         Change interaction mode: finding/phase/major/manual
+  model <model_string>       Switch model mid-session (e.g. 'gpt-4o', 'anthropic/claude-sonnet-4-6')
   hayabusa <directory>       Import Hayabusa scan results from a directory
   hayabusa scan <directory>  Preview Hayabusa files without importing
   export                     Export findings to CSV + markdown
@@ -423,92 +475,87 @@ Commands:
 
 Anything else is sent to the agent. Examples:
   > Initial alert was a ransom note found on DESKTOP-FIN-01 around 2026-04-25 03:00 UTC.
-    Investigate the prior 48 hours.
   > I have Hayabusa scan results in /cases/incident-001/hayabusa/. Import those first.
   > Run the full triage now.
-  > Pivot on user jdoe — what did they touch?
-  > Show me only the critical findings.
-  > Export the report.
+  > Pivot on user jdoe -- what did they touch?
 """
 
 def main():
+    global MODEL
+
     import argparse
     parser = argparse.ArgumentParser(
-        description="RocketIR v1 — log2timeline / OpenSearch / Hayabusa investigation orchestrator",
+        description="RocketIR v1 - log2timeline / OpenSearch / Hayabusa investigation orchestrator",
     )
+    parser.add_argument("--model", metavar="MODEL",
+                        help="LiteLLM model string (e.g. 'anthropic/claude-sonnet-4-6', 'gpt-4o'). "
+                             "Overrides ROCKETIR_MODEL env var.")
     parser.add_argument("--hayabusa", metavar="DIR",
-                        help="Path to a directory containing Hayabusa scan output "
-                             "(CSV/JSON/JSONL). Imported automatically after case selection.")
+                        help="Path to a directory containing Hayabusa scan output.")
     parser.add_argument("--case", metavar="CASE_ID",
-                        help="Resume a specific case by ID (skips the selection menu).")
+                        help="Resume a specific case by ID.")
     args = parser.parse_args()
 
+    if args.model:
+        MODEL = args.model
+
     banner()
+    validate_api_key()
 
-    if not ANTHROPIC_API_KEY:
-        print(c(C.RED, "\n✗ ANTHROPIC_API_KEY not set."))
-        print(c(C.DIM, "  export ANTHROPIC_API_KEY=sk-ant-..."))
-        sys.exit(1)
+    print(c(C.DIM, f"\n  Connecting to OpenSearch {OPENSEARCH_HOST}:{OPENSEARCH_PORT} "
+                   f"(index: {OPENSEARCH_INDEX})..."))
+    os_client = build_os_client()
 
-    anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-
-    print(c(C.DIM, f"\nConnecting to OpenSearch {OPENSEARCH_HOST}:{OPENSEARCH_PORT} (index: {OPENSEARCH_INDEX})..."))
-    client = build_os_client()
-    connected = True
-
-    # Pick / create a case
     if args.case:
         try:
             case = load_case(args.case)
-            print(c(C.GREEN, f"\n✓ Resumed case: {case.case_name} ({case.case_id})"))
+            print(c(C.GREEN, f"\n  Resumed case: {case.case_name} ({case.case_id})"))
         except FileNotFoundError:
-            print(c(C.RED, f"✗ Case not found: {args.case}"))
+            print(c(C.RED, f"  Case not found: {args.case}"))
             sys.exit(1)
     else:
         case = select_or_create_case()
-        print(c(C.GREEN, f"\n✓ Active case: {case.case_name} ({case.case_id})"))
+        print(c(C.GREEN, f"\n  Active case: {case.case_name} ({case.case_id})"))
 
-    print(c(C.DIM, f"  Phase: {case.current_phase}  ·  "
-                   f"Findings: {len(case.findings)}  ·  "
+    print(c(C.DIM, f"  Phase: {case.current_phase}  |  "
+                   f"Findings: {len(case.findings)}  |  "
                    f"Hosts: {len(case.hosts_in_scope)}"))
 
-    # Configure interaction mode
-    print(c(C.CYAN + C.BOLD, "\nInteraction mode (how aggressively the agent pauses for you):"))
-    print(c(C.DIM, "  [1] finding — pause after every significant finding"))
-    print(c(C.DIM, "  [2] phase   — pause at phase boundaries (recommended)"))
-    print(c(C.DIM, "  [3] major   — pause only at major decisions"))
-    print(c(C.DIM, "  [4] manual  — never pause; run autonomously"))
+    print(c(C.CYAN + C.BOLD, "\nInteraction mode:"))
+    print(c(C.DIM, "  [1] finding  - pause after every significant finding"))
+    print(c(C.DIM, "  [2] phase    - pause at phase boundaries (recommended)"))
+    print(c(C.DIM, "  [3] major    - pause only at major decisions"))
+    print(c(C.DIM, "  [4] manual   - never pause; run autonomously"))
     mode_input = input(c(C.CYAN, f"select [1-4, default current={case.interaction_mode}]: ")).strip()
     mode_map = {"1": "finding", "2": "phase", "3": "major", "4": "manual"}
     if mode_input in mode_map:
         case.interaction_mode = mode_map[mode_input]
     save_case(case)
-    print(c(C.GREEN, f"✓ Interaction mode: {case.interaction_mode}"))
+    print(c(C.GREEN, f"  Interaction mode: {case.interaction_mode}"))
 
-    # Auto-import Hayabusa if requested via CLI
     if args.hayabusa:
         from agent_tools import tool_import_hayabusa_scan
-        print(c(C.CYAN + C.BOLD, f"\n→ Auto-importing Hayabusa scan from: {args.hayabusa}"))
+        print(c(C.CYAN + C.BOLD, f"\n  Auto-importing Hayabusa scan from: {args.hayabusa}"))
         r = tool_import_hayabusa_scan(case, directory=args.hayabusa)
         if r.get("status") != "ok":
-            print(c(C.RED, f"  ✗ {r.get('message')}"))
+            print(c(C.RED, f"  x {r.get('message')}"))
         else:
-            print(c(C.GREEN, f"  ✓ {r['findings_added']} findings imported"))
+            print(c(C.GREEN, f"  + {r['findings_added']} findings imported"))
             if r["auto_added_hosts"]:
-                print(c(C.YELLOW, f"  ⚡ Auto-added hosts: {', '.join(r['auto_added_hosts'])}"))
+                print(c(C.YELLOW, f"  ! Auto-added hosts: {', '.join(r['auto_added_hosts'])}"))
             if r["severity_breakdown"]:
                 sevs = ", ".join(f"{k}={v}" for k, v in r["severity_breakdown"].items())
                 print(c(C.DIM, f"  Severity: {sevs}"))
             save_case(case)
 
     print(c(C.DIM, "\nType 'help' for commands. Describe the incident or paste your alert to begin.\n"))
-    rule("═")
+    rule("=")
 
     history: list = []
 
     while True:
         try:
-            prompt = c(C.CYAN + C.BOLD, f"\n[{case.current_phase}] dfir> ") + c(C.RESET, "")
+            prompt = c(C.CYAN + C.BOLD, f"\n[{case.current_phase}] rocketir> ") + c(C.RESET, "")
             user_input = input(prompt).strip()
         except (KeyboardInterrupt, EOFError):
             save_case(case)
@@ -524,7 +571,7 @@ def main():
 
         if head in ("exit", "quit", "q"):
             save_case(case)
-            print(c(C.DIM, f"Case saved → {Path('cases') / (case.case_id + '.json')}"))
+            print(c(C.DIM, f"Case saved -> {Path('cases') / (case.case_id + '.json')}"))
             break
 
         if head == "help":
@@ -548,15 +595,15 @@ def main():
 
         if head == "hosts":
             for h in case.hosts_in_scope:
-                marker = "✓" if h.investigated else "•"
-                print(f"  {marker} {h.hostname} — {h.finding_count} findings ({h.reason})")
+                marker = "+" if h.investigated else "-"
+                print(f"  {marker} {h.hostname} -- {h.finding_count} findings ({h.reason})")
             continue
 
         if head == "phase":
             if tail in ("scoping", "triage", "pivot", "reporting", "closed"):
                 case.current_phase = tail
                 save_case(case)
-                print(c(C.GREEN, f"✓ Phase: {tail}"))
+                print(c(C.GREEN, f"  Phase: {tail}"))
             else:
                 print(c(C.YELLOW, "Usage: phase <scoping|triage|pivot|reporting|closed>"))
             continue
@@ -565,66 +612,73 @@ def main():
             if tail in ("finding", "phase", "major", "manual"):
                 case.interaction_mode = tail
                 save_case(case)
-                print(c(C.GREEN, f"✓ Mode: {tail}"))
+                print(c(C.GREEN, f"  Mode: {tail}"))
             else:
                 print(c(C.YELLOW, "Usage: mode <finding|phase|major|manual>"))
+            continue
+
+        if head == "model":
+            if tail:
+                MODEL = tail
+                print(c(C.GREEN, f"  Model switched to: {MODEL}"))
+                print(c(C.DIM,   "  (takes effect on the next agent turn)"))
+            else:
+                print(c(C.CYAN, f"  Current model: {MODEL}"))
             continue
 
         if head == "export":
             from agent_tools import tool_export_report
             r = tool_export_report(case)
-            print(c(C.GREEN, f"✓ Exported:"))
-            print(f"   CSV: {r['csv_path']}")
+            print(c(C.GREEN, "  Exported:"))
+            print(f"   CSV:      {r['csv_path']}")
             print(f"   Timeline: {r['markdown_timeline']}")
             print(f"   JSON:     {r['case_json']}")
             continue
 
         if head == "hayabusa":
             if not tail:
-                print(c(C.YELLOW, "Usage: hayabusa <directory>  [or:  hayabusa scan <directory>]"))
+                print(c(C.YELLOW, "Usage: hayabusa <directory>  [or: hayabusa scan <directory>]"))
                 continue
             from agent_tools import tool_import_hayabusa_scan, tool_scan_hayabusa_directory
             parts = tail.split(maxsplit=1)
             if parts[0] == "scan" and len(parts) > 1:
                 r = tool_scan_hayabusa_directory(directory=parts[1].strip())
                 if r.get("status") != "ok":
-                    print(c(C.RED, f"✗ {r.get('message')}"))
+                    print(c(C.RED, f"  x {r.get('message')}"))
                 else:
-                    print(c(C.GREEN, f"✓ {r['total_files']} files, {r['total_detections']} detections"))
+                    print(c(C.GREEN, f"  + {r['total_files']} files, {r['total_detections']} detections"))
                     for f in r["files_processed"]:
-                        print(c(C.DIM, f"   • {f['format']:<6} {f['detections']:>5} detections  {f['path']}"))
+                        print(c(C.DIM, f"   - {f['format']:<6} {f['detections']:>5} detections  {f['path']}"))
             else:
                 directory = tail.strip()
                 print(c(C.DIM, f"  Importing Hayabusa scans from: {directory}"))
                 r = tool_import_hayabusa_scan(case, directory=directory)
                 if r.get("status") != "ok":
-                    print(c(C.RED, f"✗ {r.get('message')}"))
+                    print(c(C.RED, f"  x {r.get('message')}"))
                 else:
-                    print(c(C.GREEN, f"✓ Imported {r['findings_added']} findings "
+                    print(c(C.GREEN, f"  + Imported {r['findings_added']} findings "
                                      f"(skipped: {r['skipped_dedupe']} duplicates, "
                                      f"{r['skipped_window']} out of window, "
                                      f"{r['skipped_severity']} below threshold)"))
                     if r["auto_added_hosts"]:
-                        print(c(C.YELLOW, f"   ⚡ Auto-added hosts: {', '.join(r['auto_added_hosts'])}"))
+                        print(c(C.YELLOW, f"   ! Auto-added hosts: {', '.join(r['auto_added_hosts'])}"))
                     if r["severity_breakdown"]:
                         sevs = ", ".join(f"{k}={v}" for k, v in r["severity_breakdown"].items())
                         print(c(C.DIM, f"   Severity: {sevs}"))
                     if r["detection_type_breakdown"]:
-                        types = sorted(r["detection_type_breakdown"].items(),
-                                       key=lambda x: -x[1])[:8]
-                        print(c(C.DIM, f"   Top categories: " +
+                        types = sorted(r["detection_type_breakdown"].items(), key=lambda x: -x[1])[:8]
+                        print(c(C.DIM, "   Top categories: " +
                                        ", ".join(f"{k}={v}" for k, v in types)))
                     save_case(case)
             continue
 
         if head == "save":
             save_case(case)
-            print(c(C.GREEN, "✓ Saved."))
+            print(c(C.GREEN, "  Saved."))
             continue
 
-        # Otherwise: send to agent
-        print(c(C.DIM, f"\n  [{datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC] running agent..."))
-        case = run_turn(case, user_input, history, client, connected, anthropic_client)
+        print(c(C.DIM, f"\n  [{datetime.now(timezone.utc).strftime('%H:%M:%S')} UTC] running agent ({MODEL})..."))
+        case = run_turn(case, user_input, history, os_client)
         save_case(case)
 
 

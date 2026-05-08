@@ -1,2 +1,2 @@
-anthropic>=0.30.0
+litellm>=1.83.0
 opensearch-py>=2.4.0

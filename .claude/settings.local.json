@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:commons.wikimedia.org)",
+      "mcp__Claude_in_Chrome__tabs_context_mcp",
+      "WebFetch(domain:encrypted-tbn0.gstatic.com)",
+      "Bash(python3)",
+      "Bash(pip install *)",
+      "Bash(python3 -c ' *)",
+      "Bash(pip uninstall *)",
+      "Bash(python3 -c \"import litellm; print\\('litellm', litellm.__version__, 'OK'\\)\")"
+    ]
+  }
+}

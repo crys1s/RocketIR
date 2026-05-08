@@ -10,6 +10,7 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![OpenSearch](https://img.shields.io/badge/OpenSearch-compatible-orange.svg)](https://opensearch.org/)
+[![LiteLLM](https://img.shields.io/badge/LiteLLM-multi--provider-blue.svg)](https://github.com/BerriAI/litellm)
 [![Anthropic](https://img.shields.io/badge/AI-Claude%20Sonnet-blueviolet.svg)](https://www.anthropic.com/)
 [![OpenAI](https://img.shields.io/badge/AI-GPT--4o-green.svg)](https://openai.com/)
 
@@ -23,6 +24,8 @@ RocketIR is a **plan-and-execute DFIR agent** that investigates Windows endpoint
 
 You describe the incident. RocketIR builds the plan, fires the detections, chases down lateral movement, and hands you a structured report — all while keeping you in the loop as much or as little as you want.
 
+Powered by **[LiteLLM](https://github.com/BerriAI/litellm)** — swap between Claude, GPT-4o, Gemini, Azure, or any other provider with a single environment variable. One codebase, any model.
+
 ---
 
 ## How it works
@@ -30,7 +33,7 @@ You describe the incident. RocketIR builds the plan, fires the detections, chase
 The agent drives a structured, phased investigation:
 
 ```
-scoping  ──►  triage  ──►  pivot  ──►  reporting  ──►  closed
+scoping  -->  triage  -->  pivot  -->  reporting  -->  closed
 ```
 
 | Phase | What happens |
@@ -62,6 +65,57 @@ scoping  ──►  triage  ──►  pivot  ──►  reporting  ──►  c
 
 ---
 
+## Supported models
+
+RocketIR uses LiteLLM, so any compatible provider works out of the box:
+
+| Provider | Example model string | API key env var |
+|----------|---------------------|-----------------|
+| Anthropic | `anthropic/claude-sonnet-4-6` *(default)* | `ANTHROPIC_API_KEY` |
+| OpenAI | `gpt-4o` | `OPENAI_API_KEY` |
+| Azure OpenAI | `azure/gpt-4o` | `AZURE_API_KEY` |
+| Google Gemini | `gemini/gemini-1.5-pro` | `GEMINI_API_KEY` |
+| Local (Ollama) | `ollama/llama3` | *(none required)* |
+
+---
+
+## Quickstart
+
+```bash
+pip install -r requirements.txt
+
+# Set your model (defaults to anthropic/claude-sonnet-4-6)
+export ROCKETIR_MODEL="anthropic/claude-sonnet-4-6"
+export ANTHROPIC_API_KEY="sk-ant-..."
+
+# Optional: OpenSearch connection (runs in demo mode if unreachable)
+export OPENSEARCH_HOST="localhost"
+export OPENSEARCH_PORT="9200"
+export OPENSEARCH_INDEX="*"
+
+python dfir_agent.py
+```
+
+**Switch provider at launch:**
+```bash
+# Use GPT-4o instead
+export ROCKETIR_MODEL="gpt-4o"
+export OPENAI_API_KEY="sk-..."
+python dfir_agent.py
+
+# Or pass it as a flag
+python dfir_agent.py --model gpt-4o
+```
+
+**Switch model mid-session** without restarting:
+```
+[scoping] rocketir> model anthropic/claude-sonnet-4-6
+```
+
+> No OpenSearch? No problem — RocketIR runs in **demo mode**, walking through the full methodology and generating correct DSL queries even without a live cluster.
+
+---
+
 ## Hayabusa integration
 
 Already ran [Hayabusa](https://github.com/Yamato-Security/hayabusa) on your `.evtx` files? Drop the output directory in and RocketIR will import all Sigma rule hits as structured findings — treating them as ground-truth, high-confidence signals to pivot from.
@@ -71,34 +125,6 @@ python dfir_agent.py --hayabusa /path/to/hayabusa/output/
 ```
 
 Supports CSV, JSON, and JSONL output formats. Auto-deduplicates on re-import.
-
----
-
-## Two flavours
-
-| Variant | Model | Location |
-|---------|-------|----------|
-| `Anthropic/` | Claude Sonnet (parallel tool use) | `Anthropic/dfir_agent.py` |
-| `OpenAI/` | GPT-4o (function calling) | `OpenAI/dfir_agent.py` |
-
-Same case state, same 13 detections, same tool surface — just different AI backends.
-
----
-
-## Quickstart
-
-```bash
-pip install -r requirements.txt
-
-export ANTHROPIC_API_KEY="sk-ant-..."   # or OPENAI_API_KEY for the OpenAI variant
-export OPENSEARCH_HOST="localhost"
-export OPENSEARCH_PORT="9200"
-export OPENSEARCH_INDEX="*"
-
-python dfir_agent.py
-```
-
-> No OpenSearch? No problem — RocketIR runs in **demo mode**, walking through the full methodology and generating correct DSL queries even without a live cluster.
 
 ---
 
@@ -112,6 +138,25 @@ You control how autonomously the agent runs:
 | `phase` | Pause only at phase boundaries *(recommended)* |
 | `major` | Pause only at major decisions (scope changes, case close) |
 | `manual` | Full autopilot — RocketIR runs until done |
+
+---
+
+## REPL commands
+
+| Command | Effect |
+|---------|--------|
+| `help` | Show command list |
+| `status` | Print case summary |
+| `findings [severity]` | List findings, optionally filtered |
+| `hosts` | List hosts in scope |
+| `phase <name>` | Manually advance phase |
+| `mode <interaction>` | Change interaction mode mid-case |
+| `model <model_string>` | Switch LLM provider/model mid-session |
+| `hayabusa <dir>` | Import Hayabusa scan results |
+| `hayabusa scan <dir>` | Preview Hayabusa files without importing |
+| `export` | Run report export |
+| `save` | Force-save case state |
+| `exit` / `quit` | Save and exit |
 
 ---
 
