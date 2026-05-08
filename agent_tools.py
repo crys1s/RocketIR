@@ -388,6 +388,56 @@ def tool_advance_phase(case: Case, new_phase: str, reason: str = "") -> dict:
     return {"status": "ok", "old_phase": old, "new_phase": new_phase}
 
 
+# ───────────────────────── Tactic skill library ─────────────────────────
+# The `tactics/` directory holds an OpenSearch detection library indexed by
+# MITRE ATT&CK tactic. Loaded on demand to keep agent context narrow.
+
+from pathlib import Path as _Path
+
+_TACTICS_DIR = _Path(__file__).parent / "tactics"
+
+_TACTIC_FILES = {
+    "foundational":         "00-foundational.md",
+    "initial-access":       "01-initial-access.md",
+    "execution":            "02-execution.md",
+    "persistence":          "03-persistence.md",
+    "privilege-escalation": "04-privilege-escalation.md",
+    "defense-evasion":      "05-defense-evasion.md",
+    "credential-access":    "06-credential-access.md",
+    "discovery":            "07-discovery.md",
+    "lateral-movement":     "08-lateral-movement.md",
+    "collection":           "09-collection.md",
+    "command-and-control":  "10-command-and-control.md",
+    "exfiltration":         "11-exfiltration.md",
+    "impact":               "12-impact.md",
+    "edr-telemetry":        "13-edr-telemetry.md",
+}
+
+
+def tool_list_tactics() -> dict:
+    """Return the tactic catalogue (key -> filename) with availability flag."""
+    catalogue = []
+    for key, fname in _TACTIC_FILES.items():
+        p = _TACTICS_DIR / fname
+        catalogue.append({"tactic": key, "file": fname, "available": p.exists()})
+    return {"status": "ok", "tactics": catalogue, "directory": str(_TACTICS_DIR)}
+
+
+def tool_load_tactic(tactic: str) -> dict:
+    """Load a single tactic file from the SKILL library. Use this when you need
+    OpenSearch DSL bodies for a custom hunt — substitute placeholders, then run
+    via search_opensearch."""
+    fname = _TACTIC_FILES.get(tactic)
+    if not fname:
+        return {"status": "error",
+                "message": f"Unknown tactic '{tactic}'. Valid: {sorted(_TACTIC_FILES)}"}
+    p = _TACTICS_DIR / fname
+    if not p.exists():
+        return {"status": "error", "message": f"Tactic file not found: {p}"}
+    return {"status": "ok", "tactic": tactic, "file": fname,
+            "content": p.read_text(encoding="utf-8")}
+
+
 # ───────────────────────── Tool schemas for Claude ─────────────────────────
 
 TOOLS = [
@@ -608,6 +658,26 @@ TOOLS = [
         "description": "Export findings as CSV and chronological Markdown timeline. Use in the reporting phase.",
         "input_schema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "list_tactics",
+        "description": "List the available MITRE ATT&CK tactic files in the SKILL library. Cheap; call this first when you need a custom OpenSearch detection that isn't covered by run_triage_sweep / run_single_detection.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "load_tactic",
+        "description": "Load one tactic file from the SKILL library and return its full markdown contents (detection titles + ready-to-use OpenSearch Query DSL bodies). Use this when crafting a custom hunt: pick the tactic that matches the analyst's question, copy a detection body, substitute {window_start}/{window_end}/{target_user}/etc., then run via search_opensearch. Load ONE tactic at a time to keep context narrow.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "tactic": {
+                    "type": "string",
+                    "enum": list(_TACTIC_FILES.keys()),
+                    "description": "Tactic key (e.g. 'lateral-movement', 'persistence', 'credential-access').",
+                },
+            },
+            "required": ["tactic"],
+        },
+    },
 ]
 
 
@@ -632,6 +702,8 @@ def dispatch(name: str, inputs: dict, case: Case,
         "import_hayabusa_scan":     lambda: tool_import_hayabusa_scan(case, **inputs),
         "advance_phase":         lambda: tool_advance_phase(case, **inputs),
         "export_report":         lambda: tool_export_report(case),
+        "list_tactics":          lambda: tool_list_tactics(**inputs),
+        "load_tactic":           lambda: tool_load_tactic(**inputs),
     }
     fn = table.get(name)
     if not fn:

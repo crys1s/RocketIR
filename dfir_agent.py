@@ -233,7 +233,12 @@ INVESTIGATION PRINCIPLES:
    - You're at a major decision point (close case, expand scope significantly, change phase)
    - Or {interaction_mode} dictates a checkpoint here.
 9. NEVER fabricate findings - if a tool returns no results, say so honestly and explain what the result WOULD reveal.
-10. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool - its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
+10. SKILL LIBRARY (tactics/): A curated MITRE ATT&CK-indexed library of OpenSearch Query DSL detections lives on disk. When you need a custom hunt that run_triage_sweep / run_single_detection don't cover (e.g. a targeted pivot, a specific technique like Kerberoast or RDP duration analysis), do this:
+   a. Call list_tactics to see the catalogue (foundational, initial-access, execution, persistence, privilege-escalation, defense-evasion, credential-access, discovery, lateral-movement, collection, command-and-control, exfiltration, impact, edr-telemetry).
+   b. Call load_tactic with the ONE tactic that matches — do not load multiple tactics speculatively, they are large.
+   c. Copy the relevant DSL body, substitute placeholders ({{window_start}}, {{window_end}}, {{target_user}}, {{target_ip}}, {{host1}}, etc.) using the actual case values, and run it via search_opensearch.
+   Prefer canned detections first; reach for the SKILL library when the canned set is insufficient.
+11. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool - its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
 
 PERMISSIONS:
 - You have full, pre-authorised access to OpenSearch. Never ask for permission to run a query, detection, or search - just execute it.
