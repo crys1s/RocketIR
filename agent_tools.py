@@ -423,10 +423,11 @@ def tool_list_tactics() -> dict:
     return {"status": "ok", "tactics": catalogue, "directory": str(_TACTICS_DIR)}
 
 
-def tool_load_tactic(tactic: str) -> dict:
-    """Load a single tactic file from the SKILL library. Use this when you need
-    OpenSearch DSL bodies for a custom hunt — substitute placeholders, then run
-    via search_opensearch."""
+def tool_load_tactic(case: Case, tactic: str, user_consent_note: str = "") -> dict:
+    """Load a single tactic file from the SKILL library after the user has
+    consented to a SKILL detour. The agent must obtain consent via
+    request_human_input first; user_consent_note records that consent in the
+    case log for auditability."""
     fname = _TACTIC_FILES.get(tactic)
     if not fname:
         return {"status": "error",
@@ -434,7 +435,16 @@ def tool_load_tactic(tactic: str) -> dict:
     p = _TACTICS_DIR / fname
     if not p.exists():
         return {"status": "error", "message": f"Tactic file not found: {p}"}
+    if not user_consent_note or not user_consent_note.strip():
+        return {"status": "error",
+                "message": "Refused: load_tactic requires explicit user consent. "
+                           "First call request_human_input to ask whether to pull "
+                           "in the SKILL library, then pass the user's reply as "
+                           "user_consent_note."}
+    case.log(f"SKILL detour: loaded tactic '{tactic}'. User consent: {user_consent_note}")
+    save_case(case)
     return {"status": "ok", "tactic": tactic, "file": fname,
+            "consent_recorded": user_consent_note,
             "content": p.read_text(encoding="utf-8")}
 
 
@@ -665,7 +675,7 @@ TOOLS = [
     },
     {
         "name": "load_tactic",
-        "description": "Load one tactic file from the SKILL library and return its full markdown contents (detection titles + ready-to-use OpenSearch Query DSL bodies). Use this when crafting a custom hunt: pick the tactic that matches the analyst's question, copy a detection body, substitute {window_start}/{window_end}/{target_user}/etc., then run via search_opensearch. Load ONE tactic at a time to keep context narrow.",
+        "description": "OPTIONAL DEEP-DIVE STEP. Load one tactic file from the SKILL library (tactics/) — only after the user has explicitly agreed to a SKILL detour via request_human_input. Returns the full markdown for one MITRE ATT&CK tactic with ready-to-use OpenSearch DSL bodies. Pick the tactic matching the analyst's question, copy a detection body, substitute placeholders, run via search_opensearch. Load ONE tactic at a time. Do not call this without prior user consent in the conversation; the canned detections are the default path.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -674,8 +684,12 @@ TOOLS = [
                     "enum": list(_TACTIC_FILES.keys()),
                     "description": "Tactic key (e.g. 'lateral-movement', 'persistence', 'credential-access').",
                 },
+                "user_consent_note": {
+                    "type": "string",
+                    "description": "Brief note recording that the user agreed to the SKILL detour (e.g. quote/paraphrase of the user's reply to the request_human_input checkpoint). Required to make the consent auditable in the case log.",
+                },
             },
-            "required": ["tactic"],
+            "required": ["tactic", "user_consent_note"],
         },
     },
 ]
@@ -703,7 +717,7 @@ def dispatch(name: str, inputs: dict, case: Case,
         "advance_phase":         lambda: tool_advance_phase(case, **inputs),
         "export_report":         lambda: tool_export_report(case),
         "list_tactics":          lambda: tool_list_tactics(**inputs),
-        "load_tactic":           lambda: tool_load_tactic(**inputs),
+        "load_tactic":           lambda: tool_load_tactic(case, **inputs),
     }
     fn = table.get(name)
     if not fn:

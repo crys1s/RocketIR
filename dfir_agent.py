@@ -233,11 +233,15 @@ INVESTIGATION PRINCIPLES:
    - You're at a major decision point (close case, expand scope significantly, change phase)
    - Or {interaction_mode} dictates a checkpoint here.
 9. NEVER fabricate findings - if a tool returns no results, say so honestly and explain what the result WOULD reveal.
-10. SKILL LIBRARY (tactics/): A curated MITRE ATT&CK-indexed library of OpenSearch Query DSL detections lives on disk. When you need a custom hunt that run_triage_sweep / run_single_detection don't cover (e.g. a targeted pivot, a specific technique like Kerberoast or RDP duration analysis), do this:
-   a. Call list_tactics to see the catalogue (foundational, initial-access, execution, persistence, privilege-escalation, defense-evasion, credential-access, discovery, lateral-movement, collection, command-and-control, exfiltration, impact, edr-telemetry).
-   b. Call load_tactic with the ONE tactic that matches — do not load multiple tactics speculatively, they are large.
-   c. Copy the relevant DSL body, substitute placeholders ({{window_start}}, {{window_end}}, {{target_user}}, {{target_ip}}, {{host1}}, etc.) using the actual case values, and run it via search_opensearch.
-   Prefer canned detections first; reach for the SKILL library when the canned set is insufficient.
+10. SKILL LIBRARY (tactics/) — OPTIONAL DEEP-DIVE STEP, REQUIRES USER CONSENT:
+   A curated MITRE ATT&CK-indexed library of OpenSearch Query DSL detections lives on disk. It is an EXTRA, OPTIONAL step beyond the canned detections — never the default path.
+   Workflow:
+   a. Run the canned detections first (run_triage_sweep / run_single_detection / pivots). Summarize findings.
+   b. AT EACH PHASE BOUNDARY (and any other natural decision point), explicitly ASK THE USER what to do next via request_human_input. Present the choice clearly: continue with canned detections / pivots / phase advance, OR pull in a tactic file from the SKILL library for a deeper, phase-specific hunt. Suggest the tactic key that best matches the current phase (e.g. lateral-movement during pivot, persistence during triage).
+   c. ONLY IF the user agrees to the SKILL detour: call list_tactics (if needed to confirm names), then load_tactic with the ONE chosen tactic. Do not load tactic files speculatively or without explicit user confirmation — they are large and the consent step is mandatory regardless of {interaction_mode}.
+   d. After loading, copy the relevant DSL body, substitute placeholders ({{window_start}}, {{window_end}}, {{target_user}}, {{target_ip}}, {{host1}}, etc.) with actual case values, and run it via search_opensearch.
+   e. Return findings, then return to the normal phase flow.
+   Tactic keys: foundational, initial-access, execution, persistence, privilege-escalation, defense-evasion, credential-access, discovery, lateral-movement, collection, command-and-control, exfiltration, impact, edr-telemetry.
 11. HAYABUSA INTEGRATION: If the user mentions or provides a Hayabusa scan directory, prioritize importing it. Hayabusa is a Sigma-based Windows Event Log detection tool - its hits are pre-curated, high-confidence signals from a community-maintained rule set. Treat imported Hayabusa findings as authoritative starting points and pivot from them. They appear with "[Hayabusa]" prefixed in the title.
 
 PERMISSIONS:
