@@ -19,6 +19,11 @@
 
 ---
 
+> **RocketIR v2 is in [`v2/`](v2/README.md).** It's a rebuild with an MCP server, one agent per investigator, a shared case
+> board, and Word and Excel reports. It's a test build that hasn't run on real cases. The rest of this page describes v1.
+
+---
+
 ## What is RocketIR?
 
 RocketIR is a **plan-and-execute DFIR agent** that investigates Windows endpoint compromises against log2timeline / plaso data indexed in OpenSearch. Like Rocket himself, it's small, fast, surprisingly dangerous, and knows exactly which tools to grab for the job.

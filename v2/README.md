@@ -2,6 +2,9 @@
 
 An evidence stack for AI agents that help with Windows forensics: one agent per investigator, several per case.
 
+> **Status: test build. Use it with synthetic or CTF data only.** It has run against stand-ins for OpenSearch, the model
+> and NFS, never with a real model or a real case. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
+
 ```
 Evidence store (hashed) ──► OpenRelik, process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
         │                                                                              ▲
@@ -130,6 +133,9 @@ Only your key can answer a question in `rir-ok`. A teammate's agent can't pose a
 3. The agent calls `ask_to_log` and asks you in chat. The server refuses unless the finding was challenged and stood, and is
    confirmed: records of different kinds or from different hosts, or a teammate's own record. Two rows of one log don't count.
 4. You run `rir-ok`, read the server's copy, and say yes or no. A no needs a reason, which the agent sees.
+
+`rir-ok` also lists drafts the agent hasn't asked about. You can approve one that was never challenged: it is marked
+"NOT CHALLENGED YET", but nothing stops you.
 
 Saying yes in the chat isn't enough, on purpose: an agent that has been tricked could claim you said yes.
 
@@ -365,11 +371,36 @@ rules tell the agent to save findings and notes as it goes, and `list_findings` 
 - The call log records the command that starts a script, not each file the script opens. `auditd` adds the programs
   it runs.
 - Whatever the agent reads goes to the model provider when you use `--model anthropic`.
-- SIFT's log messages travel to the host unencrypted. Keep both on a private network.
 - TLS between containers isn't verified; that network is internal and has no outside route.
 - Containers share a kernel. For real cases, run image processing on its own VM.
 - Hashes of files the agent extracts aren't checked by the server. `rir-ok` marks them.
-- Approvals aren't signed. Someone with root on the container host could edit a decision and its hash together.
+
+## Known gaps
+
+Found in a review of the code on 25 December 2026. None is fixed yet.
+
+**Identity and access**
+
+| Gap | What it means | Planned fix |
+|---|---|---|
+| Any investigator can decide on any finding on the case | A colleague's key can approve a low-confidence finding nobody challenged | Limit who decides, and ask for a written reason to skip a check |
+| The skeptic uses the main agent's token | An agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
+| The agent can read its own token | It could end up in the model's context | A local helper that adds the token |
+| One access level, valid for 72 hours by default | Every agent can use all 32 tools | Narrower, shorter tokens |
+| Approvals aren't signed | Someone with root on the container host could edit a decision and its hash together | Signed, chained decisions |
+| Issuing and shutting off agents isn't logged | No record of who had access, or when | An identity log |
+| Names given to `case.py --by` aren't checked | Host records show who someone said they were. There is no SSO or MFA | Real sign-in on the host |
+| One database account reads every case | Only the MCP server's code keeps cases apart | An account per case |
+| The log receiver has no sign-in or encryption | A machine on the lab network could send false entries and mislead `crosscheck`. Keep it on a private network | Mutual TLS |
+
+**AI and performance**
+
+- No evals: nothing measures how well a real model investigates.
+- Tokens, cost and time per case aren't recorded, and there is no spending limit.
+- Compaction at 400,000 tokens may be too late for good recall. Try 150,000 to 200,000 with `--compact-at`.
+- The skeptic runs on the same model as the agent.
+- The case board slows down with size: a read took 0.02 seconds with 50 decided findings, 1.8 with 500, about 2 minutes with 3,000.
+- At the 32,768-token minimum for Ollama, the rules and tool list take about a third of the context.
 
 ## Not tested yet
 
@@ -378,7 +409,7 @@ Built without access to these, so expect to fix something on first use:
 - A real OpenSearch (run `check`), `auditd` on a real SIFT VM, and real NFS shares
 - Two separate VMs. Two agents on one machine were tested, on Ubuntu 24.04 with systemd
 - A full disk image through `host/process.sh`, or OpenRelik's actual output
-- A real model through Ollama: the agent's session was driven by a scripted stand-in
+- Any real model, from Anthropic or through Ollama: the agent's session was driven by a scripted stand-in
 - Codex
 - Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
 - How well a real model writes briefings, or challenges a finding
