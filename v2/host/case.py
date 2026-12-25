@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Cases, agent identities and findings. Runs on the container host only, as root.
+
+  case.py new       "<title>" --by NAME [--local-only]   open a case; prints its number
+  case.py cases                                          list cases
+  case.py agent     <case> <name> --vm IP [--hours 72]   give an investigator an agent (keys shown once)
+  case.py agents    <case>                               who is on a case
+  case.py shut-off  <case> [name]                        end one agent's access, or everyone's
+  case.py logs      <case>                               other logs: how each was read, and by whom
+  case.py questions <case>                               what the agents asked, and who answered
+  case.py evidence  <case> add --by NAME [--acquired FILE=HASH ...]   record every new file's hash
+  case.py evidence  <case> verify --by NAME              hash everything again and compare
+  case.py evidence  <case>                               what was recorded, and who checked it when
+  case.py briefing  <case> [--by NAME --file TEXT]       show or set what the agents should work on
+  case.py findings  <case>                               the case's findings, then drafts
+  case.py crosscheck <case>                              compare the agents' logs with the server's
+"""
+import argparse, collections, contextlib, fcntl, hashlib, json, os, re, secrets, shutil, subprocess, sys, time
+from datetime import datetime, timezone
+from ipaddress import IPv4Address
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent / "ingest"), str(HERE.parent / "mcp")]
+sys.dont_write_bytecode = True
+import hostmap, records
+
+ENV = Path(__file__).resolve().parent.parent / ".env"
+CASE, NAME = r"ir-\d{4}-\d{4}", r"[a-z][a-z0-9]{0,15}"
+NFS = Path(os.environ.get("RIR_NFS_FILE", "/etc/exports.d/rocketir.exports"))
+
+
+def data_dir() -> Path:
+    if v := os.environ.get("RIR_DATA"):
+        return Path(v)
+    return Path(next(x.split("=", 1)[1] for x in ENV.read_text().splitlines() if x.startswith("RIR_DATA=")))
+
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_text()) if path.exists() and path.stat().st_size else {}
+
+
+@contextlib.contextmanager
+def change(path: Path):
+    """Edit a JSON file with a lock, in place, so its owner and mode stay as they were."""
+    path.touch(mode=0o600)
+    with open(path, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        value = json.loads(f.read() or "{}")
+        yield value
+        text = json.dumps(value, indent=1)
+        f.seek(0); f.write(text); f.truncate()
+
+
+def lines(path: Path) -> list[dict]:
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def live(tokens: dict) -> dict:
+    return {k: v for k, v in tokens.items() if v["expires"] > time.time()}
+
+
+def share_folders(tokens: dict) -> None:
+    """Let each machine mount only the cases its agents work on."""
+    if not NFS.exists():
+        return
+    who = collections.defaultdict(set)
+    for t in live(tokens).values():
+        if t["vm"] != "any":
+            who[t["case"]].add(t["vm"])
+    # subtree_check stops a machine from guessing its way to another case's folder.
+    NFS.write_text("".join(f"{data_dir()}/{d}/{case} " + " ".join(f"{ip}(ro,root_squash,subtree_check)" for ip in sorted(ips)) + "\n"
+                           for case, ips in sorted(who.items()) for d in ("evidence", "exports")))
+    if shutil.which("exportfs"):
+        subprocess.run(["exportfs", "-ra"], check=True)
+
+
+def new(a):
+    year = datetime.now(timezone.utc).year
+    with change(data_dir() / "secrets/cases.json") as cases:
+        n = max((int(c[-4:]) for c in cases if c.startswith(f"ir-{year}-")), default=0) + 1
+        case = f"ir-{year}-{n:04d}"
+        cases[case] = {"title": a.title, "opened_by": a.by, "local_only": a.local_only, "opened": datetime.now(timezone.utc).isoformat()}
+        for d in ("evidence", "processed", "exports"):
+            folder = data_dir() / d / case
+            folder.mkdir()
+            if d == "evidence":
+                (folder / "memory").mkdir()                     # memory captures
+                (folder / "logs").mkdir()                       # firewall logs, configs, exports: anything that isn't a disk image
+            if d == "exports" and os.geteuid() == 0:            # the MCP server writes here
+                os.chown(folder, folder.parent.stat().st_uid, folder.parent.stat().st_gid)
+        custody = data_dir() / "custody" / case
+        custody.mkdir(parents=True)
+        (custody / "case.json").write_text(json.dumps({"case": case, **cases[case]}))
+    print(case)
+
+
+def known(case: str) -> dict:
+    if case not in (cases := load(data_dir() / "secrets/cases.json")):
+        sys.exit(f"No case {case}. Open one first: case.py new \"<title>\" --by NAME")
+    return cases[case]
+
+
+def agent(a):
+    if not re.fullmatch(NAME, a.name) or a.name == "team":
+        sys.exit("Name: 1 to 16 lowercase letters and digits, starting with a letter")
+    if a.vm != "any":
+        IPv4Address(a.vm)
+    case, keys = known(a.case), {"agent": "rir_" + secrets.token_urlsafe(32), "investigator": "rik_" + secrets.token_urlsafe(32)}
+    with change(data_dir() / "secrets/mcp/tokens.json") as tokens:
+        for k in [k for k, t in tokens.items() if t["expires"] < time.time() or (t["case"], t["name"]) == (a.case, a.name)]:
+            del tokens[k]                                      # one live identity per investigator per case
+        for role, key in keys.items():
+            tokens[hashlib.sha256(key.encode()).hexdigest()] = {
+                "case": a.case, "name": a.name, "role": role, "vm": a.vm, "local_only": case["local_only"],
+                "expires": time.time() + a.hours * 3600}
+        share_folders(tokens)
+    print(f"Agent token:      {keys['agent']}\nInvestigator key: {keys['investigator']}")
+
+
+def shut_off(a):
+    with change(data_dir() / "secrets/mcp/tokens.json") as tokens:
+        for k in [k for k, t in tokens.items() if t["case"] == a.case and a.name in (None, t["name"])]:
+            del tokens[k]
+        share_folders(tokens)
+    print(f"{a.name or 'Every agent'} is shut off from {a.case}")
+
+
+def agents(a):
+    known(a.case)
+    for t in live(load(data_dir() / "secrets/mcp/tokens.json")).values():
+        if t["case"] == a.case and t["role"] == "agent":
+            print(f"{t['name']:<16}  machine {t['vm']:<15}  until {datetime.fromtimestamp(t['expires'], timezone.utc):%Y-%m-%d %H:%M} UTC")
+
+
+def plain(text) -> str:
+    """Evidence can hold terminal control codes that rewrite the screen, so drop them."""
+    return "".join(c if c.isprintable() or c == "\n" else " " for c in text)
+
+
+def findings(a, print=lambda text: print(plain(text))):
+    records.ROOT = data_dir() / "findings"
+    every = records.findings(a.case)
+    for f in sorted(every, key=lambda f: f["state"] != "LOGGED"):
+        c = f["challenge"]
+        print(f"\n{f['id']} v{f['version']}  {f['state']}{' by ' + f['decided_by'] if f['decided_by'] else ''}  {f['title']}  [{f['confidence']}, by {f['agent']}]\n"
+              f"  Saw:   {f['observation']}\n  Means: {f['interpretation']}\n  Why {f['confidence']}: {f.get('why_this_confidence', '-')}\n  Unsure: {f.get('unsure_about', '-')}\n"
+              f"  Skeptic: {c['outcome'] + '. ' + c['strongest_objection'] if c else 'not challenged yet'}\n  Records: {', '.join(r['ref'] for r in f['records']) or '-'}")
+        for r in f["reviews"]:
+            print(f"  {r['agent']} {r['verdict']}s v{r['version']}: {r['reason']}")
+        for i in f.get("iocs", []):
+            print(f"  Indicator: {i['kind']} {i['value']}")
+        for x in f["files_not_verified_by_server"]:
+            print(f"  File (check it yourself): {x['image']} {x['path']} {x['sha256']}")
+        if f.get("runs"):
+            print(f"  Scripts: {', '.join(f['runs'])}")
+        if f["changed_since"]:
+            print("  WARNING: this finding changed after it was decided")
+    print(f"\n{sum(f['state'] == 'LOGGED' for f in every)} in the case's findings, {sum(f['state'] in ('DRAFT', 'ASKED') for f in every)} drafts")
+
+
+E01_LINE = re.compile(r"^(MD5|SHA1|SHA256) hash (stored in file|calculated over data):\s*([0-9a-f]{32,})", re.M)
+KINDS = {32: "md5", 40: "sha1", 64: "sha256"}
+
+
+def check_e01(path: Path, want: str | None) -> tuple[dict | None, str]:
+    """An E01 holds the hash of the disk it was made from. Read the whole disk back and compare."""
+    if not shutil.which("ewfverify"):
+        return None, "the hash inside the E01 wasn't checked: install ewf-tools"
+    extra = "sha256" if want and len(want) == 64 else "sha1"          # it does MD5 and one more
+    p = subprocess.run(["ewfverify", "-q", "-d", extra, str(path)], capture_output=True, text=True, errors="replace")
+    disk = {"stored": {}, "read": {}}
+    for algorithm, where, value in E01_LINE.findall(p.stdout):
+        disk["stored" if where.startswith("stored") else "read"][algorithm.lower()] = value
+    if p.returncode or not disk["read"]:
+        return disk, "MISMATCH: ewfverify can't verify this E01, so it is damaged or changed"
+    return disk, "the hash inside the E01 matches" if disk["stored"] else "the E01 holds no hash of its own"
+
+
+def hash_files(paths: list[Path]) -> dict:
+    sums = {n: hashlib.new(n) for n in ("sha256", "sha1", "md5")}
+    for p in paths:
+        with open(p, "rb") as f:
+            while chunk := f.read(8 << 20):
+                for s in sums.values():
+                    s.update(chunk)
+    return {n: s.hexdigest() for n, s in sums.items()}
+
+
+def judge(e: dict, now: dict, disk: dict | None, about_e01: str) -> tuple[bool, str]:
+    """Compare what is on disk now with what was registered and with the acquisition hash."""
+    if now["sha256"] != e["sha256"]:
+        return False, "CHANGED since it was registered"
+    if about_e01.startswith("MISMATCH"):
+        return False, about_e01
+    said = []
+    if want := e.get("acquired"):
+        n = KINDS[len(want)]
+        if want == now[n] or disk and want == disk["read"].get(n):
+            said.append(f"matches the acquisition {n.upper()}")
+        elif e["path"].lower().endswith(".e01") and disk is None:
+            said.append("acquisition hash NOT compared: it covers the disk inside the E01, and ewf-tools isn't installed")
+        else:
+            return False, f"MISMATCH with the acquisition {n.upper()}"
+    else:
+        said.append("unchanged since it was registered, but no acquisition hash was given")
+    return True, "; ".join(said + ([about_e01] if about_e01 else []))
+
+
+def evidence(a):
+    case, root = known(a.case), data_dir() / "evidence" / a.case
+    folder = data_dir() / "custody" / a.case
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (folder / "case.json").exists():
+        (folder / "case.json").write_text(json.dumps({"case": a.case, **case}))
+    if a.do is None:
+        for name, e in load(folder / "evidence.json").items():
+            print(f"{name}\n  {e['status']}\n  sha256 {e['sha256']}  registered {e['added'][:16]} by {e['added_by']}, last checked {e['checked'][:16]} by {e['checked_by']}")
+        for r in lines(folder / "custody.jsonl"):
+            print(plain(f"{r['at'][:16]}  {r['by']}  {r['did']}"))
+        return 0
+    if not a.by:
+        sys.exit("Say who is doing this: --by NAME")
+    acquired = {}
+    for x in a.acquired:
+        name, _, value = x.rpartition("=")
+        value = value.strip().lower()
+        if not (root / name).is_file() or len(value) not in KINDS or not re.fullmatch("[0-9a-f]+", value):
+            sys.exit(f"--acquired needs FILE=HASH, with a file in {root} and its MD5, SHA1 or SHA256: {x}")
+        acquired[name] = value
+    at, bad = datetime.now(timezone.utc).isoformat(), 0
+    with change(folder / "evidence.json") as known_files:
+        os.chmod(folder / "evidence.json", 0o644)
+        if a.do == "add":
+            for p in sorted(root.rglob("*")):
+                name = p.relative_to(root).as_posix()
+                if not p.is_file() or p.is_symlink() or hostmap.SEGMENT.search(p.name) and p.suffix.lower() != ".e01":
+                    continue                                        # E02 and up belong to their E01
+                if name in known_files and name not in acquired:
+                    continue
+                print(f"Hashing {name}", file=sys.stderr)
+                parts = hostmap.segments(p)
+                was, sums = known_files.get(name), hash_files(parts)
+                disk, about = check_e01(p, acquired.get(name)) if p.suffix.lower() == ".e01" else (None, "")
+                e = {"path": name, "label": name if name.startswith(("logs/", "memory/")) else p.name, "parts": [x.name for x in parts], "bytes": sum(x.stat().st_size for x in parts),
+                     **sums, "disk": disk, "added": at, "added_by": a.by, **({k: was[k] for k in ("sha256", "added", "added_by")} if was else {}), "acquired": acquired.get(name)}
+                e["ok"], e["status"] = judge(e, sums, disk, about)
+                known_files[name] = {**e, "checked": at, "checked_by": a.by}
+                note = f"registered {name}, sha256 {sums['sha256']}: {e['status']}"
+                bad += not e["ok"]
+                print(f"{'ok      ' if e['ok'] else 'PROBLEM '} {name}: {e['status']}")
+                write_custody(folder, at, a.by, note)
+        else:
+            for name, e in known_files.items():
+                p = root / name
+                print(f"Hashing {name}", file=sys.stderr)
+                if not p.is_file():
+                    e["ok"], e["status"] = False, "MISSING"
+                else:
+                    disk, about = check_e01(p, e.get("acquired")) if p.suffix.lower() == ".e01" else (None, "")
+                    e["ok"], e["status"] = judge(e, hash_files(hostmap.segments(p)), disk, about)
+                e.update(checked=at, checked_by=a.by)
+                bad += not e["ok"]
+                print(f"{'ok      ' if e['ok'] else 'PROBLEM '} {name}: {e['status']}")
+                write_custody(folder, at, a.by, f"checked {name}: {e['status']}")
+            new_files = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*")) if p.is_file() and p.relative_to(root).as_posix() not in known_files
+                         and not (hostmap.SEGMENT.search(p.name) and p.suffix.lower() != ".e01")]
+            for name in new_files:
+                print(f"NEW      {name}: not registered. Run: case.py evidence {a.case} add --by {a.by}")
+            bad += len(new_files)
+    return 1 if bad else 0
+
+
+def write_custody(folder: Path, at: str, by: str, did: str) -> None:
+    with open(folder / "custody.jsonl", "a") as f:
+        f.write(json.dumps({"at": at, "by": by, "did": did}) + "\n")
+    os.chmod(folder / "custody.jsonl", 0o644)
+
+
+def briefing(a):
+    known(a.case)
+    records.ROOT = data_dir() / "findings"
+    if a.file:
+        if not a.by:
+            sys.exit("Say who wrote it: --by NAME")
+        folder = records.ROOT / a.case
+        folder.mkdir(exist_ok=True)
+        with open(folder / "texts.jsonl", "a") as f:
+            f.write(json.dumps({"kind": "briefing", "text": Path(a.file).read_text().strip(), "by": a.by, "written_by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+        if os.geteuid() == 0:                                       # the MCP server adds to these too
+            for p in (folder, folder / "texts.jsonl"):
+                os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
+    b = records.approved_text(a.case, "briefing")
+    print(plain(f"{b['text']}\n\nWritten by {b['written_by']}, approved by {b['by']}, {b['at'][:16]}") if b else "No briefing yet.")
+
+
+def logs(a):
+    asked = {r["id"]: r for r in lines(data_dir() / "findings" / a.case / "formats.jsonl")}
+    for name, e in sorted(load(data_dir() / "state" / a.case / "logs.json").items()):
+        print(f"\n{name}  {e['status']}" + (f"  {e.get('records', '?')} records, read as '{e['log_type']}' by {e['format_by']}'s agent" if "format_by" in e else ""))
+        if r := asked.get(e.get("format_id")):
+            print(plain(f"  Why:    {r['format'].get('explanation', '-')}\n  Fields: {', '.join(f'{k}={v}' for k, v in r['format'].get('fields', {}).items()) or '-'}\n  Time:   {r['format'].get('time') or 'none'}"))
+        if part := e.get("partial"):
+            print(plain(f"  PARTIAL {part['loaded']:,} of {part['of']:,} records, approved by {part['approved_by']}\n  Kept:   {json.dumps(part['keep'])}\n  Reason: {part['why']}"))
+        for w in e.get("warnings", []):
+            print(f"  warning {w}")
+
+
+def questions(a):
+    """Everything the agents asked, and who answered."""
+    folder = data_dir() / "findings" / a.case
+    answers = {x["id"]: x for x in lines(folder / "answers.jsonl")}
+    for q in lines(folder / "questions.jsonl"):
+        x = answers.get(q["id"])
+        print(plain(f"\n{q['at'][:16]}  {q['id']}  {q['agent']}'s agent: {q['question']}\n  Why:    {q['reason']}\n  Answer: "
+                    + (f"{x['by']}: {'yes ' if x['ok'] else 'no ' if x['ok'] is False else ''}{x['text']}" if x else "WAITING")))
+
+
+def crosscheck(a):
+    """Every tool call is logged twice: by the SIFT machine and by the MCP server. They should match."""
+    def count(rows): return collections.Counter((r["agent"], r["tool"], r["args_sha256"]) for r in rows)
+    server = count(r for r in lines(data_dir() / "audit" / a.case / "mcp.jsonl") if r.get("event") == "asked")
+    sift, own_challenges = [], []
+    for path in sorted((data_dir() / "audit/sift").glob("*.log")):
+        for line in path.read_text(errors="replace").splitlines():
+            if " rir-agent: {" not in line and " rir-agent {" not in line:
+                continue
+            r = json.loads(line[line.index("{"):])
+            if r["event"] == "PreToolUse" and r["case"] == a.case and r["tool"].startswith("mcp__rocketir__"):
+                sift.append({**r, "tool": r["tool"].removeprefix("mcp__rocketir__")})
+                if r["tool"].endswith("__challenge_finding") and r.get("subagent") != "finding-skeptic":
+                    own_challenges.append(r)
+    for r in own_challenges:
+        print(f"NOT THE SKEPTIC: {r['agent']}'s own agent recorded a challenge at {r['at'][:16]}: {r['input'][:160]}")
+    outside, unsent = server - count(sift), count(sift) - server
+    for (who, tool, _), n in outside.items():
+        print(f"OUTSIDE THE HARNESS: {who} called {tool} {n}x with no matching entry from its machine")
+    for (who, tool, _), n in unsent.items():
+        print(f"Not received: {who} tried {tool} {n}x but the server has no record (blocked, refused or offline)")
+    print(f"{sum(server.values())} server calls, {sum(outside.values())} unexplained")
+    return 1 if outside else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("new"); p.add_argument("title"); p.add_argument("--by", required=True)
+    p.add_argument("--local-only", action="store_true", help="only your own Ollama models may work on it"); p.set_defaults(run=new)
+    sub.add_parser("cases").set_defaults(run=lambda a: [print(f"{k}  {v['title']}{'  [local only]' if v['local_only'] else ''}") for k, v in load(data_dir() / "secrets/cases.json").items()])
+    p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
+    p.add_argument("--hours", type=float, default=72); p.set_defaults(run=agent)
+    p = sub.add_parser("shut-off"); p.add_argument("case"); p.add_argument("name", nargs="?"); p.set_defaults(run=shut_off)
+    for c, f in (("agents", agents), ("logs", logs), ("questions", questions), ("findings", findings), ("crosscheck", crosscheck)):
+        p = sub.add_parser(c); p.add_argument("case"); p.set_defaults(run=f)
+    p = sub.add_parser("evidence"); p.add_argument("case"); p.add_argument("do", nargs="?", choices=("add", "verify")); p.add_argument("--by")
+    p.add_argument("--acquired", action="append", default=[], metavar="FILE=HASH"); p.set_defaults(run=evidence)
+    p = sub.add_parser("briefing"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--file"); p.set_defaults(run=briefing)
+    a = ap.parse_args()
+    if getattr(a, "case", None) and not re.fullmatch(CASE, a.case):
+        sys.exit("Case numbers look like ir-2026-0001")
+    r = a.run(a)
+    return r if isinstance(r, int) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

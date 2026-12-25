@@ -1,0 +1,176 @@
+# Evidence stack. Only the MCP server, the log receiver and (optionally) Ollama
+# are reachable from the lab network. OpenSearch has no published port.
+name: rocketir
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION}
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms${OPENSEARCH_HEAP} -Xmx${OPENSEARCH_HEAP}
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_ADMIN_PASS:?run host/setup-host.sh first}
+    ulimits: {memlock: {soft: -1, hard: -1}, nofile: {soft: 65536, hard: 65536}}
+    volumes: ["opensearch:/usr/share/opensearch/data"]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sk -u \"admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD\" https://localhost:9200/_cluster/health | grep -qE 'green|yellow'"]
+      interval: 10s
+      retries: 30
+
+  accounts:
+    build: {context: ., dockerfile: images/ingest.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
+    image: rocketir/ingest
+    entrypoint: ["python", "/app/opensearch_accounts.py"]
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      OPENSEARCH_ADMIN_PASS: ${OPENSEARCH_ADMIN_PASS}
+      RIR_INGEST_PASS: ${RIR_INGEST_PASS}
+      RIR_READ_PASS: ${RIR_READ_PASS}
+    networks: [data]
+    depends_on: {opensearch: {condition: service_healthy}}
+
+  # docker compose run --rm ingest <case>
+  ingest:
+    <<: *hardened
+    restart: "no"
+    profiles: [jobs]
+    image: rocketir/ingest
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      OPENSEARCH_USER: rir_ingest
+      OPENSEARCH_PASS: ${RIR_INGEST_PASS}
+      OPENSEARCH_VERIFY: "false"
+    volumes:
+      - ${RIR_DATA}/evidence:/evidence:ro
+      - ${RIR_DATA}/processed:/processed:ro
+      - ${RIR_DATA}/state:/state
+      - ${RIR_DATA}/custody:/custody:ro
+    networks: [data]
+
+  # docker compose run --rm ingest-memory <case>     loads what host/memory.sh made
+  ingest-memory:
+    <<: *hardened
+    restart: "no"
+    profiles: [jobs]
+    image: rocketir/ingest
+    entrypoint: ["python", "/app/memory.py"]
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      OPENSEARCH_USER: rir_ingest
+      OPENSEARCH_PASS: ${RIR_INGEST_PASS}
+      OPENSEARCH_VERIFY: "false"
+    volumes:
+      - ${RIR_DATA}/processed:/processed:ro
+      - ${RIR_DATA}/custody:/custody:ro
+      - ${RIR_DATA}/state:/state
+    networks: [data]
+
+  # docker compose run --rm report <case> [--drafts]     Word report and Excel timeline, into /srv/rir/reports/<case>
+  report:
+    <<: *hardened
+    restart: "no"
+    profiles: [jobs]
+    build: {context: ., dockerfile: images/report.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
+    image: rocketir/report
+    volumes:
+      - ${RIR_DATA}/findings:/findings:ro
+      - ${RIR_DATA}/state:/state:ro
+      - ${RIR_DATA}/custody:/custody:ro
+      - ${RIR_DATA}/reports:/reports
+    network_mode: none
+
+  # Reads logs in formats an agent worked out. Agents can only leave it a request.
+  loader:
+    <<: *hardened
+    image: rocketir/ingest
+    entrypoint: ["python", "/app/loader.py"]
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      OPENSEARCH_USER: rir_ingest
+      OPENSEARCH_PASS: ${RIR_INGEST_PASS}
+      OPENSEARCH_VERIFY: "false"
+    volumes:
+      - ${RIR_DATA}/evidence:/evidence:ro
+      - ${RIR_DATA}/findings:/findings:ro
+      - ${RIR_DATA}/state:/state
+    networks: [data]
+    mem_limit: 2g
+    depends_on: {accounts: {condition: service_completed_successfully}}
+
+  # docker compose run --rm check     proves this OpenSearch behaves as expected
+  check:
+    <<: *hardened
+    restart: "no"
+    profiles: [jobs]
+    image: rocketir/ingest
+    entrypoint: ["python", "/app/check.py"]
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      RIR_INGEST_PASS: ${RIR_INGEST_PASS}
+      RIR_READ_PASS: ${RIR_READ_PASS}
+    networks: [data]
+
+  mcp:
+    <<: *hardened
+    build: {context: ., dockerfile: images/mcp.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
+    image: rocketir/mcp
+    environment:
+      OPENSEARCH_URL: https://opensearch:9200
+      OPENSEARCH_USER: rir_read
+      OPENSEARCH_PASS: ${RIR_READ_PASS}
+      OPENSEARCH_VERIFY: "false"
+      RIR_ASK_ABOVE_MB: ${RIR_ASK_ABOVE_MB:-1000}      # a load over this many MB needs an investigator's yes
+      RIR_URL: https://${RIR_MCP_NAME}:8443/mcp
+    volumes:
+      - ${RIR_DATA}/state:/state:ro
+      - ${RIR_DATA}/custody:/custody:ro
+      - ${RIR_DATA}/secrets/mcp:/run/rir:ro
+      - ${RIR_DATA}/exports:/exports
+      - ${RIR_DATA}/findings:/findings
+      - ${RIR_DATA}/audit:/audit
+    ports: ["${RIR_LAB_IP}:8443:8443"]
+    networks: [data, lab]
+    depends_on: {accounts: {condition: service_completed_successfully}}
+
+  logs:
+    <<: *hardened
+    image: rocketir/mcp
+    command: ["python", "/receiver.py"]
+    volumes:
+      - ./logs/receiver.py:/receiver.py:ro
+      - ${RIR_DATA}/audit:/audit
+    ports: ["${RIR_LAB_IP}:5514:5514"]
+    networks: [lab]
+    depends_on: [mcp]
+
+  # docker compose --profile ollama up -d
+  ollama:
+    profiles: [ollama]
+    image: ollama/ollama:${OLLAMA_VERSION}
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH}
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_NO_CLOUD: "1"
+    volumes: ["ollama:/root/.ollama"]
+    ports: ["${RIR_LAB_IP}:11434:11434"]
+    networks: [lab]
+    # With an NVIDIA GPU, uncomment:
+    # deploy: {resources: {reservations: {devices: [{driver: nvidia, count: all, capabilities: [gpu]}]}}}
+
+networks:
+  data: {internal: true}
+  lab: {}
+
+volumes:
+  opensearch:
+  ollama:

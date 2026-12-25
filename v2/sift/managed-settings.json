@@ -1,0 +1,83 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__rocketir__*",
+      "Bash",
+      "Edit(//cases/**)",
+      "Read(//evidence/**)",
+      "Read(//exports/**)",
+      "Read(//cases/**)",
+      "Read(//opt/rir/guides/**)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "Edit(//evidence/**)",
+      "Edit(//exports/**)",
+      "Workflow",
+      "ScheduleWakeup",
+      "ListAgents",
+      "SendMessage",
+      "ReportFindings",
+      "Monitor",
+      "CronCreate",
+      "CronList",
+      "CronDelete",
+      "EnterWorktree",
+      "ExitWorktree",
+      "NotebookEdit",
+      "Skill",
+      "RemoteTrigger"
+    ],
+    "disableBypassPermissionsMode": "disable",
+    "defaultMode": "default",
+    "disableAutoMode": "disable"
+  },
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedHooksOnly": true,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/rir/audit-hook.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/rir/audit-hook.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/rir/audit-hook.py"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/rir/audit-hook.py"
+          }
+        ]
+      }
+    ]
+  }
+}

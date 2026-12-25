@@ -1,0 +1,14 @@
+# Codex with your own Ollama server. Not tested yet: some local models fail at tool calls through Codex.
+model_provider = "lab-ollama"
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+web_search = "disabled"
+
+[model_providers.lab-ollama]
+name = "Lab Ollama"
+base_url = "http://127.0.0.1:11434/v1"   # rir replaces this with your server
+wire_api = "responses"
+
+[mcp_servers.rocketir]
+url = "https://@NAME@:8443/mcp"
+bearer_token_env_var = "RIR_TOKEN"

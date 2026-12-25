@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Start the agent that belongs to whoever ran "rir", in a space of its own.
+# sudo tells us who that is, so nobody can start or type into a teammate's agent.
+set -euo pipefail
+login=${SUDO_USER:?run this through rir}
+account=$(cat "/etc/rir/logins/$login" 2>/dev/null) || { echo "$login has no open agent here. An administrator runs: rir-case start" >&2; exit 2; }
+space=$(sed -n 's/^RIR_WORKSPACE=//p' "/etc/rir/agents/$account.env")
+# shellcheck disable=SC1091
+. /etc/rir/lab.env
+if [ "${1:-}" = stop ]; then systemctl stop "rir-$account" 2>/dev/null || true; echo "Your agent is stopped."; exit 0; fi
+if systemctl is-active -q "rir-$account"; then
+  echo "Your agent is already running in another terminal. If that terminal is gone, run: rir stop" >&2; exit 2; fi
+if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi
+
+own=(
+  -p User="$account" -p WorkingDirectory="$space"
+  -p PrivateTmp=yes -p PrivateIPC=yes -p PrivateDevices=yes -p TemporaryFileSystem=/dev/shm:mode=1777
+  -p ProtectProc=invisible -p ProcSubset=pid                  # can't see teammates' processes
+  -p ProtectSystem=strict -p "ReadWritePaths=$space /home/$account"
+  -p "InaccessiblePaths=-/etc/rir/keys"
+  -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p RestrictNamespaces=yes
+  -p SocketBindDeny=any                                      # no listening ports for a teammate to find
+  -p MemoryMax="$RIR_MEMORY" -p TasksMax=1024 -p CPUQuota="$RIR_CPU"
+)
+exec systemd-run --quiet --collect --wait $io --unit="rir-$account" "${own[@]}" \
+  --setenv=TERM="${TERM:-xterm}" --setenv=HOME="/home/$account" /opt/rir/launch "$@"

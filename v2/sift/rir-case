@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Give an investigator's agent its own space on this machine. Run as an administrator.
+#   sudo rir-case start <case> <name> --model anthropic
+#   sudo rir-case start <case> <name> --model ollama:<model> [--ollama IP:PORT]
+#        [--login ACCOUNT]      the investigator's Linux account, if it isn't <name>
+#   sudo rir-case stop [name]    one agent, or all of them and the case
+#   sudo rir-case list
+# One machine works on one case at a time. Several agents on that case can share it.
+set -euo pipefail
+umask 022
+# shellcheck disable=SC1091
+. /etc/rir/lab.env
+[ "$(id -u)" = 0 ] || { echo "Run with sudo" >&2; exit 2; }
+fail() { echo "$1" >&2; exit "${2:-2}"; }
+field() { sed -n "s/^$2=//p" "/etc/rir/agents/$1.env"; }
+open_agents() { find /etc/rir/agents -name '*.env' -printf '%f\n' | sed 's/\.env$//' | sort; }
+
+# Rebuild the firewall and name pins from the agents that are open now.
+apply_rules() {
+  local rules account address cloud=no
+  rules=$(mktemp); cat /etc/rir/firewall.nft > "$rules"
+  sed -i '/# rir-model$/d' /etc/hosts
+  for account in $(open_agents); do
+    if [ "$(field "$account" RIR_MODEL_SOURCE)" = anthropic ]; then
+      echo "add rule inet rir models meta skuid $(id -u "$account") ip daddr @anthropic tcp dport 443 accept" >> "$rules"; cloud=yes
+    else
+      address=$(field "$account" RIR_OLLAMA_URL); address=${address#http://}
+      echo "add rule inet rir models meta skuid $(id -u "$account") ip daddr ${address%:*} tcp dport ${address#*:} accept" >> "$rules"
+    fi
+  done
+  nft -f "$rules"; rm -f "$rules"
+  [ $cloud = no ] || for n in api.anthropic.com claude.ai platform.claude.com; do      # agents have no DNS
+    ip=$(getent ahostsv4 "$n" | awk 'NR==1{print $1}'); [ -n "$ip" ] || { echo "Can't resolve $n" >&2; return 1; }
+    echo "$ip $n # rir-model" >> /etc/hosts
+  done
+}
+
+stop_agent() {
+  systemctl stop "rir-$1" 2>/dev/null || true
+  pkill -KILL -u "$1" 2>/dev/null || true
+  local login; login=$(field "$1" RIR_LOGIN)
+  rm -f "/etc/rir/agents/$1.env" "/etc/rir/keys/$login" "/etc/rir/logins/$login"
+}
+
+close_case() {
+  umount /evidence 2>/dev/null || true
+  umount /exports 2>/dev/null || true
+  rm -f /etc/rir/case
+}
+
+command=${1:-}; shift || true
+case $command in
+list) echo "Case: $(cat /etc/rir/case 2>/dev/null || echo none)"
+  for a in $(open_agents); do echo "  $(field "$a" RIR_NAME)  account $a  login $(field "$a" RIR_LOGIN)  model $(field "$a" RIR_MODEL_SOURCE) $(field "$a" RIR_MODEL)"; done;;
+stop)
+  if [ $# -gt 0 ]; then
+    account=$(cat /etc/rir/case 2>/dev/null)-$1; [ -f "/etc/rir/agents/$account.env" ] || fail "$1 has no open agent here"
+    stop_agent "$account"
+  else for a in $(open_agents); do stop_agent "$a"; done; fi
+  apply_rules
+  if [ -z "$(open_agents)" ]; then close_case; echo "Case closed here. Shut its agents off on the host, save /cases, then restore a clean snapshot."
+  else echo "$1's agent is stopped"; fi;;
+start)
+  case_name=${1:?case}; name=${2:?investigator name}; shift 2
+  model='' login=$name
+  while [ $# -gt 1 ]; do case $1 in
+    --model) model=$2;; --ollama) RIR_OLLAMA=$2;; --login) login=$2;; *) fail "Unknown option: $1";; esac; shift 2; done
+  [ $# = 0 ] || fail "Missing a value for $1"
+  [[ $case_name =~ ^ir-[0-9]{4}-[0-9]{4}$ ]] || fail "Case numbers look like ir-2026-0001"
+  [[ $name =~ ^[a-z][a-z0-9]{0,15}$ ]] || fail "Name: 1 to 16 lowercase letters and digits"
+  now=$(cat /etc/rir/case 2>/dev/null || true)
+  [ -z "$now" ] || [ "$now" = "$case_name" ] || fail "This machine is working on $now. One machine, one case: use another VM, or stop $now first."
+  uid=$(id -u "$login" 2>/dev/null) || fail "No Linux account $login. Create one for the investigator, or use --login."
+  if [ "$uid" = 0 ] || { [ "$uid" -ge 61000 ] && [ "$uid" -le 61099 ]; }; then fail "$login can't own an agent"; fi
+  account=$case_name-$name
+  owner=$(cat "/etc/rir/logins/$login" 2>/dev/null || true)
+  [ -z "$owner" ] || [ "$owner" = "$account" ] || fail "$login already has an agent here. Each investigator needs their own login."
+  [ ! -f "/etc/rir/agents/$account.env" ] || fail "$name's agent is already open. Run: rir-case stop $name"
+  others=$(open_agents)
+  if [ -n "$others" ]; then for l in "$login" $(for a in $others; do field "$a" RIR_LOGIN; done); do
+    ! id -nG "$l" | tr ' ' '\n' | grep -qxE 'sudo|admin|wheel|docker|lxd|disk' ||
+      fail "$l has administrator rights, so could read teammates' agents. On a shared machine, use plain logins."; done; fi
+
+  model_name='' context=0
+  case $model in
+    anthropic) source_name=anthropic;;
+    ollama:*) source_name=ollama model_name=${model#ollama:}
+      [[ $model_name =~ ^[A-Za-z0-9._/:-]+$ ]] || fail "Bad model name"
+      # Ollama's cloud models run on Ollama's servers, not yours.
+      [[ ! $model_name =~ cloud$ ]] || fail "$model_name runs in Ollama's cloud, so evidence would leave your lab"
+      python3 -I - "$RIR_OLLAMA" <<'PY' || exit 2
+import ipaddress, sys
+try:
+    ip, port = sys.argv[1].split(":"); ip = ipaddress.IPv4Address(ip); assert 0 < int(port) < 65536
+except (ValueError, AssertionError):
+    sys.exit("Write the Ollama address as IP:PORT, for example 10.0.20.30:11434")
+if not any(ip in ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")):
+    sys.exit(f"{ip} is not a private address, so evidence would leave your lab")
+PY
+      ;;
+    *) fail "Need --model anthropic or --model ollama:NAME";;
+  esac
+  read -rsp "Agent token: " token; echo
+  read -rsp "Investigator key: " key; echo
+  [[ $token =~ ^rir_[A-Za-z0-9_-]{40,}$ && $key =~ ^rik_[A-Za-z0-9_-]{40,}$ ]] || fail "Those aren't an agent token (rir_) and an investigator key (rik_)"
+  allowed=$(printf '%s\n' "$token" "$key" | python3 -I /opt/rir/check-identity.py "https://$RIR_MCP_NAME:8443" "$case_name" "$name") || exit 1
+  if [ "$allowed" = local ] && [ $source_name = anthropic ]; then fail "$case_name is local-only, so its evidence can't go to Anthropic. Use --model ollama:NAME"; fi
+  if [ $source_name = ollama ]; then context=$(python3 -I /opt/rir/check-ollama.py "http://$RIR_OLLAMA" "$model_name") || exit 1; fi
+
+  if [ -z "$now" ]; then
+    mount -t nfs -o ro,nosuid,nodev,noexec "$RIR_HOST_IP:$RIR_HOST_DATA/evidence/$case_name" /evidence
+    mount -t nfs -o ro,nosuid,nodev,noexec,actimeo=1 "$RIR_HOST_IP:$RIR_HOST_DATA/exports/$case_name" /exports || { close_case; fail "Can't mount the exports" 1; }
+    echo "$case_name" > /etc/rir/case
+  fi
+  if ! id "$account" >/dev/null 2>&1; then
+    for uid in $(seq 61000 61099); do getent passwd "$uid" >/dev/null || break; done
+    ! getent passwd "$uid" >/dev/null || fail "No free agent account on this machine" 1
+    groupadd -g "$uid" "$account"
+    useradd -K UID_MIN=61000 -K UID_MAX=61099 -u "$uid" -g "$uid" --no-log-init --create-home --shell /usr/sbin/nologin "$account"
+  fi
+  chmod 700 "/home/$account"
+  space=/cases/$case_name/$name
+  install -d -m 755 "/cases/$case_name"
+  install -d -o "$account" -g "$account" -m 700 "$space" "/home/$account/.codex"
+  install -m 444 /opt/rir/INSTRUCTIONS.md "$space/AGENTS.md"
+  install -o "$account" -g "$account" -m 600 /opt/rir/codex.toml "/home/$account/.codex/config.toml"
+  (umask 077; cat > "/etc/rir/agents/$account.env" <<ENV
+RIR_CASE=$case_name
+RIR_NAME=$name
+RIR_LOGIN=$login
+RIR_WORKSPACE=$space
+RIR_TOKEN=$token
+RIR_MODEL_SOURCE=$source_name
+RIR_MODEL=$model_name
+RIR_OLLAMA_URL=http://$RIR_OLLAMA
+RIR_CONTEXT=$context
+RIR_COMPACT_AT=$RIR_COMPACT_AT
+ENV
+  printf 'https://%s:8443 %s\n' "$RIR_MCP_NAME" "$key" > "/etc/rir/keys/$login")
+  chgrp "$account" "/etc/rir/agents/$account.env"; chmod 640 "/etc/rir/agents/$account.env"
+  chown "$login" "/etc/rir/keys/$login"; chmod 400 "/etc/rir/keys/$login"
+  echo "$account" > "/etc/rir/logins/$login"
+  apply_rules || { stop_agent "$account"; apply_rules || true; [ -n "$others" ] || close_case; exit 1; }
+  echo "$name's agent is open on $case_name. As $login, run: rir";;
+*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case stop [name], or rir-case list";;
+esac

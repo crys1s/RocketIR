@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Answer your team's agents, and decide which findings go in the case's findings.
+
+    rir-ok              go through their questions, big log loads and findings
+    rir-ok F-1a2b3c4d   decide on one draft, asked about or not
+
+Run it in your own terminal, not through the agent. The text comes from the
+server, so you see what would be logged and not what an agent says about it."""
+import getpass, json, ssl, sys, textwrap, urllib.error, urllib.request
+
+try:
+    base, key = open(f"/etc/rir/keys/{getpass.getuser()}").read().split()
+except OSError:
+    sys.exit("You have no open case on this machine.")
+web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="/etc/rir/ca.crt")))
+
+
+def server(body=None, path="/decisions"):
+    try:
+        with web.open(urllib.request.Request(base + path, body and json.dumps(body).encode(), {"Authorization": "Bearer " + key}), timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        return {"error": json.load(e).get("error", e.code)}
+    except OSError as e:
+        sys.exit(f"Can't reach the MCP server: {e}")
+
+
+def show(label, text):
+    # Evidence can hold terminal control codes that rewrite the screen, so drop them.
+    clean = "".join(c if c.isprintable() else " " for c in str(text))
+    print(textwrap.fill(clean, 96, initial_indent=f"  {label:<11}", subsequent_indent=" " * 13, break_long_words=False))
+
+
+def input_(prompt, ask=input):
+    try:
+        return ask(prompt)
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("\nStopped. Anything you didn't answer is still waiting.")
+
+
+input = input_
+answer = server()
+if "error" in answer:
+    sys.exit(answer["error"])
+wanted = sys.argv[1:]
+for q in [] if wanted else answer.get("questions", []):
+    print(f"\n{q['id']}  question from {q['agent']}'s agent")
+    show("Asks", q["question"]); show("Because", q["reason"])
+    if draft := q.get("draft"):
+        for part in draft["text"].splitlines():
+            show("", part) if part.strip() else print()
+        a = ""
+        while a not in ("y", "n", "s"):
+            a = input(f"  Use this {draft['kind']}? [y]es, [n]o, [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": a == "y", "text": "" if a == "y" else input("  What should change? ")}
+    elif load := q.get("load"):
+        size = load["size"]
+        many = load.get("files", [])
+        show("Files" if len(many) > 1 else "File", f"{load['file']}" + (f" ({len(many)} files: {', '.join(many[:8])}{' ...' if len(many) > 8 else ''})" if len(many) > 1 else "") + f", {'at least ' if size.get('at_least') else ''}{size['text_bytes'] / 1e6:,.1f} MB of text, {'' if size['exact'] else 'about '}{size['records']:,} records")
+        show("Would load", f"about {size['records_to_load']:,} records, roughly {size['minutes']:g} minutes")
+        show("Only if", json.dumps(load["keep"]) if load["keep"] else "everything is loaded")
+        if load.get("left_out_in_sample"):
+            show("Leaves out", "in the part sampled: " + "; ".join(f"{k}: " + ", ".join(f"{v} ({n:,})" for v, n in list(c.items())[:6]) for k, c in load["left_out_in_sample"].items()))
+        for w in load.get("warnings", []):
+            show("Warning", w)
+        a = ""
+        while a not in ("y", "n", "s"):
+            a = input("  Load it this way? [y]es, [n]o, [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": a == "y", "text": "" if a == "y" else input("  What should it do instead? ")}
+    else:
+        for n, o in enumerate(q.get("options") or [], 1):
+            show(f"  {n}", o)
+        if q.get("recommend"):
+            show("It'd pick", q["recommend"])
+        a = input("  Your answer (a number, or your own words; empty to skip): ").strip()
+        if not a:
+            continue
+        options = q.get("options") or []
+        body = {"id": q["id"], "text": options[int(a) - 1] if a.isdigit() and 1 <= int(a) <= len(options) else a}
+    got = server(body, "/answers")
+    print("  " + (got.get("error") or "Sent. The agent sees it at its next tool call."))
+rows = [f for f in answer["findings"] if (f["id"] in wanted if wanted else f["state"] == "ASKED")]
+if not rows:
+    print(f"{answer['case']}: no findings are waiting for you. {len(answer['findings'])} draft(s) on the board.")
+for f in rows:
+    print(f"\n{f['id']}  version {f['version']}")
+    show("Title", f["title"]); show("By", f"{f['agent']}'s agent, {f['confidence']} confidence")
+    show("Saw", f["observation"]); show("Means", f["interpretation"])
+    show("Confidence", f"{f['confidence']}: {f.get('why_this_confidence', 'no reason given')}")
+    show("Unsure of", f.get("unsure_about", "not stated"))
+    if c := f.get("challenge"):
+        show("Skeptic", "NOT CHALLENGED: " + c["strongest_objection"] if c["outcome"] == "not_challenged" else f"tried to disprove it: {c['outcome']}. Strongest objection: {c['strongest_objection']}")
+        for x in c["checks"]:
+            show("  checked", x)
+    else:
+        show("Skeptic", "NOT CHALLENGED YET")
+    show("Records", ", ".join(f"{r['image']} {r['at'] or 'no time'} {r['ref']}" for r in f["records"]) or "none")
+    for r in f["records"]:
+        if "format_read_by" in r:
+            show("Check line", f"{r['line']} of {r['image']}: {r['format_read_by']}'s agent worked out this file's format. Time: {r['time_basis']}.")
+    for m in f.get("timeline", []):
+        show("Timeline", f"{m['at']} {m['image']}: {m['what']}")
+    for i in f.get("iocs", []):
+        show("Indicator", f"{i['kind']} {i['value']} ({i['context']})" + "".join(f" [{n}]" for n in i["notes"]))
+    if f.get("mitre") or f.get("runs"):
+        show("Also", "; ".join(filter(None, ["ATT&CK " + ", ".join(f.get("mitre", [])) if f.get("mitre") else "", "scripts " + ", ".join(f.get("runs", [])) if f.get("runs") else ""])))
+    for x in f["files_not_verified_by_server"]:
+        show("File", f"{x['image']} {x['path']} {x['sha256']} (not verified, check it yourself)")
+    if f.get("asked"):
+        show("Confirmed", f"{f['asked']['basis']}. Agent says: {f['asked']['how_confirmed']}")
+    else:
+        show("Confirmed", "NO. The agent hasn't asked for this one.")
+    for r in f["reviews"]:
+        show(r["verdict"].upper(), f"{r['agent']}'s agent: {r['reason']}" + (" (about an older version)" if r["on_old_version"] else ""))
+    while (a := input("  Add to the case's findings? [y]es, [n]o, [s]kip: ").strip().lower()[:1]) not in ("y", "n", "s"):
+        pass
+    if a == "s":
+        continue
+    reason = "" if a == "y" else input("  Why not? The agent will see this: ")
+    got = server({"id": f["id"], "version": f["version"], "log_it": a == "y", "reason": reason})
+    print("  " + (got.get("error") or f"{got['id']} is now {got['state']}"))

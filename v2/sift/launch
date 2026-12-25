@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs inside the agent's own space, started by rir-enter.
+set -euo pipefail
+agent=claude
+case ${1:-} in claude|codex) agent=$1; shift;; esac
+# shellcheck disable=SC1090
+. "/etc/rir/agents/$(id -un).env"
+cd "$RIR_WORKSPACE"
+export RIR_TOKEN NODE_EXTRA_CA_CERTS=/etc/rir/ca.crt SSL_CERT_FILE=/etc/rir/ca-bundle.crt
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+export BASH_MAX_OUTPUT_LENGTH=10000      # longer output is saved to a file, and the agent sees its first 2 KB
+
+if [ "$RIR_MODEL_SOURCE" = ollama ]; then
+  echo "Agent $RIR_NAME on $RIR_CASE. Model: $RIR_MODEL on your Ollama server at $RIR_OLLAMA_URL"
+  if [ "$agent" = codex ]; then exec codex -c "model_providers.lab-ollama.base_url=\"$RIR_OLLAMA_URL/v1\"" --model "$RIR_MODEL" "$@"; fi
+  export ANTHROPIC_BASE_URL=$RIR_OLLAMA_URL ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_MODEL=$RIR_MODEL
+  export ANTHROPIC_DEFAULT_HAIKU_MODEL=$RIR_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL=$RIR_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL=$RIR_MODEL
+  export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$RIR_CONTEXT
+  unset ANTHROPIC_API_KEY
+else
+  if [ "$agent" = codex ]; then echo "Codex is set up for Ollama cases only; see README.md" >&2; exit 2; fi
+  echo "Agent $RIR_NAME on $RIR_CASE. Model: Anthropic. Everything the agent reads is sent to Anthropic."
+  export CLAUDE_CODE_AUTO_COMPACT_WINDOW=$RIR_COMPACT_AT
+fi
+exec claude "$@"

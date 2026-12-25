@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Write or change the case briefing your agents work from. Opens your editor.   rir-brief"""
+import getpass, json, os, ssl, subprocess, sys, tempfile, urllib.error, urllib.request
+
+BLANK = """What triggered this:
+
+What we suspect:
+
+Questions to answer:
+1.
+
+Time window (with timezone):
+
+Hosts and accounts in scope:
+
+Known and normal (jump hosts, admin tools, scanners, maintenance):
+
+Out of scope:
+"""
+try:
+    base, key = open(f"/etc/rir/keys/{getpass.getuser()}").read().split()
+except OSError:
+    sys.exit("You have no open case on this machine.")
+web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="/etc/rir/ca.crt")))
+
+
+def server(body=None):
+    try:
+        with web.open(urllib.request.Request(base + "/texts", body and json.dumps(body).encode(), {"Authorization": "Bearer " + key}), timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(str(json.load(e).get("error", e.code)))
+    except OSError as e:
+        sys.exit(f"Can't reach the MCP server: {e}")
+
+
+was = server()["briefing"] or BLANK
+if not sys.stdin.isatty():
+    now = sys.stdin.read()                      # rir-brief < briefing.txt
+else:
+    with tempfile.NamedTemporaryFile("w+", suffix=".txt") as f:
+        f.write(was); f.flush()
+        subprocess.run([*os.environ.get("EDITOR", "nano").split(), f.name], check=True)
+        now = open(f.name).read()
+if now.strip() in (was.strip(), BLANK.strip(), ""): sys.exit("Nothing changed.")
+server({"kind": "briefing", "text": now.strip()})
+print("Saved. Agents see it at their next case_status.")

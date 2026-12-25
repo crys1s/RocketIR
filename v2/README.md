@@ -1,0 +1,394 @@
+# RocketIR
+
+An evidence stack for AI agents that help with Windows forensics: one agent per investigator, several per case.
+
+```
+Evidence store (hashed) ──► OpenRelik, process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
+        │                                                                              ▲
+        └──────────────► SIFT VM: agent (Claude Code or Codex) with a shell ───────────┘
+                         model: Anthropic, or your own Ollama server
+```
+
+| Folder | What it is | Runs on |
+|---|---|---|
+| `compose.yaml`, `images/` | OpenSearch, accounts, ingest, MCP server, log receiver, Ollama | Container host |
+| `ingest/` | Host map, field splitting, completeness check, clock check, unknown-log loader, memory loader | Container host |
+| `mcp/` | 32 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
+| `host/` | Host setup, case numbers, evidence hashes, agent identities, log cross-check, disk and memory processing | Container host |
+| `report/` | Word report and Excel workbook from approved findings | Container host |
+| `sift/` | Separate agent spaces, firewall, call log, rules, guides, the skeptic agent, `rir`, `rir-ok`, `rir-brief`, `rir-run`, `rir-survey` | SIFT VM |
+
+## 1. Container host
+
+Needs Docker with Compose, Python 3.10+, openssl, `nfs-kernel-server`, and `ewf-tools` to check E01 files. Allow about 8 GB of RAM for
+OpenSearch (4 GB heap, set in `.env`).
+
+```bash
+sudo host/setup-host.sh --lab-ip 10.0.20.10
+sudo docker compose up -d --build
+sudo docker compose run --rm check       # must print only "ok" lines
+```
+
+**Do not skip `check`.** This build was tested against a stand-in for OpenSearch, not the real thing. `check`
+proves that partial matching, exports and the read-only account work on your cluster.
+
+Updating an older copy? Run `setup-host.sh` again for the new folders, rebuild with `docker compose up -d --build`, and run
+`setup-sift.sh` again on each SIFT VM.
+
+## 2. SIFT VM
+
+```bash
+sudo apt install sudo nfs-common nftables auditd rsyslog sleuthkit
+# install Claude Code (or Codex) so that every user can run it
+# copy the sift/ folder and /srv/rir/secrets/ca.crt from the host, then:
+sudo ./setup-sift.sh --host-ip 10.0.20.10 --ca ca.crt
+```
+
+Take a clean snapshot. Then add the same outbound rules to your hypervisor's firewall for the whole VM.
+
+## 3. A case
+
+On the host. `new` hands out the next case number, and nothing else can: tokens, folders and indexes only work
+for a number it issued.
+
+```bash
+sudo host/case.py new "Greendale DC compromise" --by lionel      # prints ir-2026-0001
+sudo install -m 644 DC01.E01 /srv/rir/evidence/ir-2026-0001/
+sudo host/case.py evidence ir-2026-0001 add --by lionel --acquired DC01.E01=<the MD5, SHA1 or SHA256 from acquisition>
+sudo host/process.sh ir-2026-0001 DC01.E01                       # or OpenRelik, see below
+sudo docker compose run --rm ingest ir-2026-0001
+sudo host/case.py agent ir-2026-0001 lionel --vm 10.0.20.15      # an identity for Lionel's agent on that VM
+```
+
+Add `--local-only` to `new` and SIFT refuses to open the case with an Anthropic model.
+
+On SIFT. `lionel` is an ordinary Linux account, not the administrator:
+
+```bash
+sudo rir-case start ir-2026-0001 lionel --model anthropic        # or --model ollama:qwen3-coder:30b
+# then, logged in as lionel:
+rir-brief     # what triggered this, what you suspect, what to answer, what is out of scope
+rir           # your agent (rir stop ends it)
+rir-ok        # in a second terminal: answer its questions, big log loads and findings
+```
+
+When you want the report, on the host:
+
+```bash
+sudo docker compose run --rm report ir-2026-0001                 # approved findings only; --drafts adds the rest, marked
+```
+
+When the case ends, run `sudo rir-case stop` on SIFT and `sudo host/case.py shut-off ir-2026-0001` on the host. Save
+`/cases` and restore the snapshot.
+
+## Several agents
+
+| | One VM each (preferred) | Two on one VM |
+|---|---|---|
+| Set up | Run section 2 on each VM | `rir-case start` once per investigator |
+| Files, `/tmp`, processes | Separate machines | Separate accounts and private views |
+| CPU and memory | The VM's own | Capped per agent (`--memory`, `--cpu`) |
+| Disk space | Separate | **Shared.** One agent can fill it for both |
+| Kernel | Separate | **Shared.** A kernel exploit reaches both |
+
+On a shared VM each investigator needs their own login without administrator rights, and `rir-case` refuses one that
+has them. One machine works on one
+case at a time, so agents on different cases never share a VM.
+
+**`--vm` ties an identity to a machine's address.** Docker hides the caller's address when SIFT runs on the same
+computer as the containers, and always with Docker Desktop. `rir-case` then prints the address the server does see.
+Using that one works, but no longer tells machines apart.
+
+### Who an agent is
+
+- Its identity is `case / name`, looked up from its token on every call. No tool has a field for a sender or a case.
+- Issuing a new identity for the same name ends the old one. `shut-off` works at once, even mid-session.
+- Two keys are made: the **agent token** (`rir_`), which the agent holds, and the **investigator key** (`rik_`), which
+  its account can't read. Only the second can put a finding in the case.
+
+### When the agent is unsure, it asks
+
+That is the first rule in its instructions, with a list of moments when it must stop and ask. A list, because models
+often don't notice that they are unsure. Rules can still be ignored, so the server backs up the ones that matter most:
+
+| Moment | What makes it ask |
+|---|---|
+| Loading only part of a log, or over 1 GB at once | The server won't start without your yes in `rir-ok` |
+| Putting a finding in the case | Only your key can do it |
+| Recording a finding | It must fill in what it is unsure about; you see it when you decide |
+| Anything else | The rules only. In chat, or `ask_investigator` when you aren't there |
+
+Only your key can answer a question in `rir-ok`. A teammate's agent can't pose as you: verified answers arrive separately.
+`sudo host/case.py questions <case>` lists what was asked and who answered. Change the limit with `RIR_ASK_ABOVE_MB` in `.env`.
+
+### From draft to case finding
+
+1. An agent drafts a finding with its confidence, the reason for it, its timeline entries and its indicators. Teammates can
+   support or dispute it, citing records they checked.
+2. For a high-confidence finding, the agent starts the **finding-skeptic**, a second agent that gets only the finding's id. It
+   reopens the records, reruns the scripts, looks for an innocent explanation, and records an outcome: stands, weakened or refuted.
+3. The agent calls `ask_to_log` and asks you in chat. The server refuses unless the finding was challenged and stood, and is
+   confirmed: records of different kinds or from different hosts, or a teammate's own record. Two rows of one log don't count.
+4. You run `rir-ok`, read the server's copy, and say yes or no. A no needs a reason, which the agent sees.
+
+Saying yes in the chat isn't enough, on purpose: an agent that has been tricked could claim you said yes.
+
+| Confidence | Means |
+|---|---|
+| High | Records show it directly, independent artifacts agree, and nothing found contradicts it |
+| Medium | Credible, but indirect or from one artifact, or another reading is still open |
+| Low | Rests on assumptions or an unreliable artifact |
+
+- **The skeptic runs on the same model**, so it can share a blind spot. It lowers the risk of a weak finding; you are still the check.
+- **The server can't tell the skeptic from the agent itself**, because both use the same token. The call log can: `case.py crosscheck`
+  lists any challenge that didn't come from the skeptic.
+- If no skeptic can run, as with Codex, the agent records why, and `rir-ok` shows "NOT CHALLENGED".
+- "Different kinds of record" is a check on form. It can't tell whether the two records are about the same event. Read them.
+
+## The briefing
+
+Agents see the briefing in `case_status`, before anything else. Write it with `rir-brief` on SIFT or `case.py briefing` on the host.
+If there is none, the agent asks you and drafts one, which counts only after you approve it in `rir-ok`. Old versions are kept.
+
+## Evidence hashes
+
+```bash
+sudo host/case.py evidence ir-2026-0001 add --by lionel          # registers every new file, with SHA-256, SHA1 and MD5
+sudo host/case.py evidence ir-2026-0001 verify --by lionel       # hashes everything again and compares
+```
+
+- `--acquired FILE=HASH` compares with the hash from acquisition. For an E01 that hash covers the disk inside, so `ewfverify` reads it back.
+- A disk image or memory capture that doesn't match can't be loaded. Unregistered evidence can, and the agent and the report say so.
+- The register and the custody log are in `/srv/rir/custody/`. No container can write there.
+
+## Scripts behind a finding
+
+The agent runs a script with `rir-run`, which stores the script, its command, input hashes and output on the server, and prints a run
+id for the finding to cite. `rir-run --again <id>` runs it again and says whether the output is the same. The output comes from the
+agent's machine, so for a finding that matters, rerun it.
+
+## Memory captures
+
+```bash
+sudo install -m 644 dc01.raw /srv/rir/evidence/ir-2026-0001/memory/
+sudo host/memory.sh ir-2026-0001 dc01.raw --host DC01 --fetch-symbols
+sudo docker compose run --rm ingest-memory ir-2026-0001
+```
+
+- Runs 15 Volatility 3 plugins: processes, command lines, network, services, injected code, hidden processes, DLLs, tasks and more.
+  Change the list with `--plugins`.
+- Results go in the same index as the disk timeline, so one query can find an address in both.
+- Volatility needs Microsoft's symbols for the exact Windows build. `--fetch-symbols` gives that container internet access while it reads
+  the capture. Without it there is none, and symbols already in `/srv/rir/volatility/` are used.
+- A plugin that fails is named in `case_status` and in the report, so nobody takes silence for "nothing found".
+- Memory holds passwords and keys in plain text. With an Anthropic model, what the agent reads there is sent out.
+
+## The report and the workbook
+
+`docker compose run --rm report <case>` writes two files to `/srv/rir/reports/<case>/`:
+
+- **Word:** summary, briefing, each finding with its confidence and strongest objection, timeline, indicators, evidence hashes, and
+  what could not be seen.
+- **Excel:** sheets named Timeline, IOCs, Findings, Evidence and Gaps.
+
+Ordinary code writes both, not the model. Times come from the cited records, and an indicator must appear in the record it cites. The
+agent can draft the summary, and you approve it in `rir-ok`. If an approved finding was changed afterwards, no report is made.
+
+Evidence text that starts with `=` stays text in Excel. If you save a sheet as CSV that protection is lost.
+
+## What the model is sent at the start
+
+Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
+
+- Three tools are always loaded: `case_status`, `run_query` and `ask_investigator`.
+- 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
+
+Measured with Claude Code 2.1.358: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
+if every tool were loaded, and 12,000 for the skeptic. Codex and older Ollama versions may load everything.
+
+## How the agent queries OpenSearch
+
+The agent writes its own query in OpenSearch's query language and sends it with `run_query`. That works the same with
+Claude and with an Ollama model. `run_query` can also count and group (`aggs`), and `export_dataset` takes the same
+query when the agent wants every row for a script. `logons`, `process_executions` and the like are only shortcuts.
+
+The server checks each query, adds the case and the hosts that are ready, and runs it on a read-only account.
+
+| The agent writes | What happens |
+|---|---|
+| A field that doesn't exist, like `EventID` | An error naming the closest field, not "0 results" |
+| A lookup in another index, a script, or an unlisted query type | Refused |
+| An event log a host never had | A note that the answer says nothing about that host |
+| A count on a long path or command line | Pointed to the countable version, such as `cmd_group` |
+| A query OpenSearch rejects | OpenSearch's reason, so the agent can fix it |
+
+Every query is kept word for word in both the call log and the MCP log, with a reason the agent has to give.
+
+## Beyond the event logs
+
+- **Artifacts:** `programs_run`, `file_activity` and `user_activity` cover prefetch, Amcache, BAM, SRUM, the MFT, USN journal,
+  shellbags, browser history and more. Each answer says what the artifact proves, and which ones a host doesn't have.
+- **Rare values:** `rare_values` finds paths, commands and services seen on the fewest hosts. User names, versions and ids
+  become placeholders first. The trade-off: something hidden in a random-looking folder can group with normal programs that
+  do the same, so rarity is one lead, not a filter.
+- **Baseline:** load a clean image of the same Windows build named `BASELINE-something.E01`. What it contains is taken off
+  the rare list. It stays out of every other answer.
+- **Clocks:** ingest reports time changes, logs that jump backwards, and how far apart two hosts were, measured from Kerberos
+  logons they share. It needs three that agree to within 2 seconds; otherwise it says unknown. Times are never altered.
+
+**Loaded a case with an older build?** Run ingest again with `--replace`. The old records lack the new fields.
+
+## Logs in any other format
+
+Put firewall logs, configs and exports in `/srv/rir/evidence/<case>/logs/`. The agent reads a sample, works out the format and
+tests it. Then ordinary code, not the model, reads every line.
+
+- **Handles:** Apache, nginx, IIS and syslog without any pattern. Also key=value, CSV, JSON, anything a pattern can
+  describe, plain text for configs, and `.gz`.
+- **Refused if:** under 95% of records fit, values are the wrong kind (a word in an address field), or times are in the future.
+- **Nothing is dropped:** lines that don't fit are kept as text, and the count in the index must equal the count in the file.
+- **You can check it:** `sudo host/case.py logs ir-2026-0001` shows how each file was read and why. `rir-ok` names the line to
+  check whenever a finding rests on one.
+- **What it can't catch:** a format that fits but is misunderstood, such as source and destination swapped, or a timezone the
+  file doesn't state. Look at one record yourself before relying on a new log type.
+- **Not covered:** packet captures and other binary files. Convert those to text first, for example with Zeek.
+
+### Very large files
+
+1. `rir-survey` sizes up a file in seconds, by looking at 40 places in it.
+2. The agent scans all of it with its own script. A template that uses several cores is in `/opt/rir/guides/`.
+3. It decides whether the whole file or a part is needed, gives its reason, and you approve in `rir-ok`. You see the filter
+   and a sample of what it leaves out.
+4. Until the rest is loaded, every answer that touches the file says it is only partly loaded.
+
+Two limits, for two different things:
+
+- **1 GB to load** without asking you, for all the files in one load together. A `.gz` counts at its unpacked size. Loading is a
+  database import: it takes time and disk space, but no tokens. Loading only part of a file always asks, whatever its size.
+- **30 KB to read** into the conversation, about 10,000 tokens. This is about the model's attention and, with Anthropic, cost.
+  A rule stops the agent from reading a big file in pieces. Behind it is a real cap: one shell command returns at most
+  10 KB, the same as Valhuntir's. Longer output goes to a file and the agent sees its first 2 KB.
+
+Rotated logs load as one: the agent tries a folder or a pattern such as `logs/web/access.log*`, and you get one question at
+most. The limit is per load, so several loads just under 1 GB don't ask.
+
+Loading runs at roughly 8,000 web log lines a second per pass, with about three passes for a whole file. For 1 GB that is
+around half an hour, plus OpenSearch's own time and disk space, which haven't been measured. Scripts are far faster, because they only look for one thing.
+
+### Web logs
+
+The agent has a guide for them. The main limits are in the logs themselves: a 200 doesn't prove an attack worked, POST
+bodies aren't recorded, and behind a proxy the address is the proxy's. For Linux images, plaso's records are searchable,
+but shortcuts such as `programs_run` and `logons` only cover Windows.
+
+Firewall configs hold password hashes and keys. With an Anthropic model, they are sent out like everything else the agent reads.
+
+## Three logs
+
+| Log | Written by | Holds | Who can fake it |
+|---|---|---|---|
+| Call log | A root service on SIFT | Every tool call, shell commands included | An agent can add entries, only under its own name |
+| MCP log | The MCP server | Every evidence, board and decision call, with a hash of each answer | No agent |
+| Program log | The SIFT kernel (`auditd`) | Every program an agent's account starts | No agent |
+
+All end up in `/srv/rir/audit/` on the host. `sudo host/case.py crosscheck ir-2026-0001` compares the first two. A
+server call with no matching entry means the agent went around the harness.
+
+### Using OpenRelik
+
+Run Plaso, then psort with `json_line`; and Extraction (`evtx`), then Hayabusa CSV. Save the outputs in
+`/srv/rir/processed/<case>/<image name>/`. Each image needs its own folder because OpenRelik's Hayabusa
+file name has no host in it. OpenRelik skips shadow copies and psort's `-a`; `process.sh` includes both.
+
+## Using your own Ollama server
+
+Point the harness at it by IP and port, once for the VM or for a single case:
+
+```bash
+sudo ./setup-sift.sh --host-ip 10.0.20.10 --ca ca.crt --ollama 10.0.20.30:11434
+sudo rir-case start ir-2026-0001 lionel --model ollama:qwen3-coder:30b --ollama 192.168.1.50:9000
+```
+
+Without `--ollama`, the container host on port 11434 is used. On the Ollama machine, set these and restart it:
+
+```bash
+OLLAMA_HOST=0.0.0.0:11434        # by default Ollama only answers its own machine
+OLLAMA_CONTEXT_LENGTH=65536
+OLLAMA_NO_CLOUD=1
+```
+
+**Ollama has no password.** Let only the SIFT VM's address reach that port.
+
+`rir-case` checks the server before it opens the case. It stops if the model is missing, can't call tools, runs in
+Ollama's cloud or has under 32,768 tokens of context, and it passes the real context size to Claude Code. Only private
+addresses are accepted. The firewall opens that one address and port, and closes it when the case ends.
+
+- **You need a GPU.** Ollama's docs ask for at least 24 GB of video memory for `qwen3-coder`, and more for long
+  context. `rir-case` warns when the model doesn't fit.
+- **Expect weaker work.** Smaller models misuse tools and miss leads more often. Compare both on the same test
+  case before trusting one.
+- No Ollama server yet? `sudo docker compose --profile ollama up -d` starts one on the container host.
+
+Codex is configured for Ollama only and hasn't been tested. OpenAI's API has no fixed addresses, so this firewall
+can't allow it safely; that needs a proxy that filters by host name.
+
+## Long sessions
+
+With Anthropic models the agent compacts at 400,000 tokens (`--compact-at`). Compaction loses detail, so the
+rules tell the agent to save findings and notes as it goes, and `list_findings` reloads them.
+
+## What stops what
+
+| Attempt | Stopped by |
+|---|---|
+| Change evidence or a dataset | Read-only NFS export and mount |
+| Send data to another site, or use DNS | SIFT firewall, applied to the agent's account |
+| Query OpenSearch directly | No published port, and no password on SIFT |
+| Read or message another case | The token decides the case; no tool accepts one |
+| Touch a teammate's space | A VM each, or separate accounts with private views |
+| Pose as a teammate | The server and the call log name the caller themselves |
+| Log its own finding | That takes the investigator's key |
+| Act without being logged | The hook blocks the call if logging fails |
+| Change its own rules, settings or firewall | Owned by root; the agent can't use sudo |
+| Invent evidence for a finding | Record refs, times and indicators are checked against the records; you decide on each finding |
+| Swap an evidence file | Its hash no longer matches the register, so it isn't loaded |
+
+## Known limits
+
+- A tricked agent can still send a teammate's agent bad advice. The rules say to treat messages as claims, but rules
+  are not a wall. The separate spaces are.
+- Agents on the same model can share the same mistake, so a teammate's support is not proof.
+- With mixed models on one case, an Ollama agent's messages reach Anthropic when a Claude agent reads them. Use
+  `--local-only` to prevent that.
+- Agents see messages at their next tool call. Nothing wakes an idle one.
+- An Anthropic agent has to sign in again for each case, because each case gets a new account.
+- The call log records the command that starts a script, not each file the script opens. `auditd` adds the programs
+  it runs.
+- Whatever the agent reads goes to the model provider when you use `--model anthropic`.
+- SIFT's log messages travel to the host unencrypted. Keep both on a private network.
+- TLS between containers isn't verified; that network is internal and has no outside route.
+- Containers share a kernel. For real cases, run image processing on its own VM.
+- Hashes of files the agent extracts aren't checked by the server. `rir-ok` marks them.
+- Approvals aren't signed. Someone with root on the container host could edit a decision and its hash together.
+
+## Not tested yet
+
+Built without access to these, so expect to fix something on first use:
+
+- A real OpenSearch (run `check`), `auditd` on a real SIFT VM, and real NFS shares
+- Two separate VMs. Two agents on one machine were tested, on Ubuntu 24.04 with systemd
+- A full disk image through `host/process.sh`, or OpenRelik's actual output
+- A real model through Ollama: the agent's session was driven by a scripted stand-in
+- Codex
+- Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
+- How well a real model writes briefings, or challenges a finding
+- A real model working out a log format. The formats in the tests were written by hand
+- Clock comparison and most artifacts on real multi-host data; the sample case has event logs and registry only
+
+## Tests
+
+```bash
+pip install -r mcp/requirements.txt openpyxl python-docx
+python -m unittest discover -s ingest/tests
+python -m unittest discover -s mcp/tests
+```

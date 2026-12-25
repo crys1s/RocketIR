@@ -1,0 +1,3 @@
+#!/bin/sh
+# Start your agent:  rir [claude|codex] [arguments for it]      Stop it:  rir stop
+exec sudo -n /usr/local/sbin/rir-enter "$@"
