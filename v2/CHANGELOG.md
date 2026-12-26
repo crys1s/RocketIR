@@ -1,0 +1,89 @@
+# Changelog
+
+Newest first. Issue numbers point to [issues.md](issues.md) (technical) and [issues-desc.md](issues-desc.md) (plain words).
+
+**Keeping these files current:** any notable change to RocketIR updates all three in the same commit. A new problem gets the next
+number in both issue files. A fix gets an entry here, and its status changes in both. Numbers are never reused.
+
+## Unreleased
+
+### 26 December 2026: approvals, proof and reasoning
+
+**Added**
+
+- `ask_approval`: nine decisions wait for your yes, including root cause, attribution, ruling something out, data theft and "contained" (RIR-033).
+- Broken tools pause the agent and show you the exact error (RIR-034).
+- Original records and audit IDs with every finding, and a `records` file with the report (RIR-035).
+- `forensic_reasoning.md`, written by the server at each decision (RIR-036).
+- Claims marked recorded, indicated or inferred, and a required search for evidence against each medium or high finding (RIR-037).
+- A report section for conclusions you approved below high confidence.
+
+**Changed**
+
+- `record_finding` takes `claims` instead of `observation` and `refs`, and needs `tried_to_disprove` and `big_conclusions`.
+- Local models need at least 65,536 tokens of context, up from 32,768 (RIR-024).
+- The agent's rules grew from 8.9 KB to 11.7 KB, and there are 35 tools, five of them loaded from the start.
+
+**Tested:** 40 server and 35 ingest tests pass, and two lab cases scored 34 of 34. One walkthrough covered a broken database, a pause, a root cause approval and the report. No real model has used any of this yet.
+
+**Before you update:** earlier findings still open and appear in reports, without claims or originals.
+
+### 26 December 2026: starting a case, and playbooks
+
+**Added**
+
+- `start_case`: saves what triggered the case, what you suspect and what you want answered, plus the depth. The case description can be casual (`case.py new "..." --about "..."`).
+- A full evidence list, built by the server: what each item covers, what's missing, what wasn't loaded, and its hash status. Nothing is searched until you say go in `rir-ok`, or with `case.py go-ahead` (RIR-031).
+- Ten playbooks in `sift/guides/playbooks/`. `lab/check_playbooks.py` runs every tool call in them: 49 of 49 work.
+
+**Changed**
+
+- The server no longer refuses findings without a briefing (RIR-004). Each finding records its briefing instead (RIR-029).
+- Agents are told when the briefing changes (RIR-028).
+- `draft_text` now writes only the report summary. `start_case` handles the briefing.
+- The report shows the first description, who gave the go-ahead, the depth, and the evidence list.
+- The agent's rules grew from 7.7 KB to 8.9 KB.
+
+**Tested:** 36 server tests pass. Four lab cases scored 67 of 67, two of them new. The briefing check was dropped from the scorer.
+
+**Before you update:** cases that are already open need a go-ahead before agents can search again.
+
+### 26 December 2026: first scored test on made-up cases, and the fixes it led to
+
+**Added**
+
+- Test lab: `lab/make_case.py` makes up an intrusion with a known answer, and `lab/score.py` scores the server's tools against it. No model is used.
+- A `.plaso` file can be the evidence itself. `host/process.sh` then only exports it.
+- Four tests: three for the server and one for ingest, plus an extra check in the clock test. Now 35 server and 35 ingest tests.
+
+**Fixed**
+
+| Issue | What was causing it | What changed |
+|---|---|---|
+| RIR-001 Full-path searches found nothing | The search included `C:`, which file system, prefetch and BAM records don't store | The drive is dropped from path searches, and a note says so. The agent's own queries get a warning instead |
+| RIR-002 Wrong clocks went unnoticed | Three shared logons were needed within one day, and a workstation may have one a day | If no single day is enough, all days are compared together. Hosts that still can't be compared are named in answers |
+| RIR-003 "No results" hid a missing log | Only queries naming a log were checked for whether the host has it | Searches for network connections name the hosts with no Sysmon log |
+| RIR-004 Findings were accepted without a briefing | The server showed that the briefing was missing but never enforced it | A finding was refused until a briefing was approved. Reversed later the same day |
+| RIR-005 Rare services list was mostly noise | Computer accounts in Kerberos events were counted as services, and each Google updater version as a new one | Kerberos events are left out, and versions are grouped |
+| RIR-006 File answers repeated themselves | Each timestamp was its own row, and `attrs` repeated the row's own fields | One row per file and moment, keeping every record's ref. Repeated fields are left out |
+| RIR-007 A warning on every host | Ingest didn't recognise the checksum file that `process.sh` writes | That file is skipped |
+
+**Result**
+
+| | Before | After |
+|---|---|---|
+| Four cases used while fixing | 25 of 71 checks | 71 of 71 |
+| Characters sent back, same cases | 214,062 | 165,037 |
+| Four new cases | not run | 68 of 69 |
+
+The one miss was correct: the attacker had cleared the only log holding that scheduled task. The scorer now skips that check (RIR-009).
+A pass means the evidence can be found, not that a model would find it.
+
+**Found:** RIR-028 to RIR-030, from comparing briefings with Valhuntir.
+
+**To get these fixes on a case that is already loaded:** rebuild the containers, then reload it with `--replace`. RIR-002 and RIR-005 change what ingest writes.
+
+## 25 December 2026: version 2
+
+- RocketIR rebuilt in `v2/`: OpenSearch, ingest, an MCP server, a SIFT VM setup, briefings, evidence hashes, a skeptic agent, and Word and Excel reports.
+- A code review listed the known gaps, now RIR-010 to RIR-024.

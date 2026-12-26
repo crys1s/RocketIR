@@ -16,7 +16,7 @@ Evidence store (hashed) ──► OpenRelik, process.sh, memory.sh ──► ing
 |---|---|---|
 | `compose.yaml`, `images/` | OpenSearch, accounts, ingest, MCP server, log receiver, Ollama | Container host |
 | `ingest/` | Host map, field splitting, completeness check, clock check, unknown-log loader, memory loader | Container host |
-| `mcp/` | 32 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
+| `mcp/` | 35 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
 | `host/` | Host setup, case numbers, evidence hashes, agent identities, log cross-check, disk and memory processing | Container host |
 | `report/` | Word report and Excel workbook from approved findings | Container host |
 | `sift/` | Separate agent spaces, firewall, call log, rules, guides, the skeptic agent, `rir`, `rir-ok`, `rir-brief`, `rir-run`, `rir-survey` | SIFT VM |
@@ -151,10 +151,46 @@ Saying yes in the chat isn't enough, on purpose: an agent that has been tricked 
 - If no skeptic can run, as with Codex, the agent records why, and `rir-ok` shows "NOT CHALLENGED".
 - "Different kinds of record" is a check on form. It can't tell whether the two records are about the same event. Read them.
 
-## The briefing
+## Starting a case: description, answers, go-ahead
 
-Agents see the briefing in `case_status`, before anything else. Write it with `rir-brief` on SIFT or `case.py briefing` on the host.
-If there is none, the agent asks you and drafts one, which counts only after you approve it in `rir-ok`. Old versions are kept.
+1. **Describe it.** `case.py new "PCs acting weird after an email" --by lionel --about "Reception noticed first"`. Casual is fine.
+2. **Answer what's missing.** The agent reads that, and asks what triggered it, what you suspect and what you want answered. "I don't know" is fine.
+3. **Check the evidence list.** The server builds it: every item, what it covers, what's missing, what wasn't loaded, and its hash status.
+4. **Say go** in `rir-ok`. That saves your answers, the depth (standard or comprehensive), the list you saw, and anything you add.
+
+- **Before the go-ahead, the server searches nothing.** Files on SIFT under `/evidence` can still be read there; only the agent's rules stop that.
+- A finding doesn't need a briefing. Each one records which briefing it was made under, or that there was none, and the report says so.
+- You can write the answers yourself with `rir-brief` on SIFT or `case.py briefing` on the host. Old versions are kept, and agents are told of a change.
+- `case.py go-ahead <case>` shows the list on the host. Add `--by NAME` to give the go-ahead there.
+- If evidence is added or reloaded later, `case_status` says so and the agent asks again. Work on the rest goes on.
+- Cases opened before this version need a go-ahead too.
+
+## Playbooks
+
+Ten, in `sift/guides/playbooks/`, installed to `/opt/rir/guides/playbooks/`: first entry, unknown program, PowerShell, persistence, credential
+theft, logons and movement, connections, data theft, hidden tracks and ransomware. Each has the questions to answer, tool calls to run, what
+innocent things look the same, what the evidence can't show, and when to stop and ask. `lab/check_playbooks.py` runs every call in them.
+Edit them freely, then run it and `sift/setup-sift.sh` again.
+
+## Decisions, proof and reasoning
+
+**Stops that need your yes.** The agent calls `ask_approval`, and its searches pause until you answer in `rir-ok`:
+
+- Seven kinds of step: changing direction, following an indicator, widening scope, settling the timeline, ruling something out, root cause, attribution.
+- Five big conclusions, which must be recorded as a finding first: root cause, attribution, ruled out, data theft (it did or didn't happen), contained.
+- A yes covers one version of a finding. If the agent revises it, it has to ask again. High-confidence ones can go through `ask_to_log` instead.
+- If the wording sounds like a big conclusion the agent didn't mark, `rir-ok` tells you.
+
+**Broken tools.** When a tool fails, you get the exact error in `rir-ok`, and that agent's searches pause until you choose [f]ixed. The server's own
+database client retries a lost connection once first. For a tool outside the server, the agent reports it with `ask_investigator` and `failed_tool`.
+
+**Proof.** Each claim is marked recorded, indicated or inferred. Every cited record comes with its untouched original and the audit ID of the
+logged search that showed it. The server finds that ID itself and refuses a record no agent was ever shown. Medium and high confidence also need the audit ID
+of a search that could have proved the finding wrong. The report comes with a `records` file holding every original.
+
+**Reasoning.** `forensic_reasoning.md` is written by the server, so an agent can add to it but not edit it. Findings, approvals, challenges, leads,
+tool failures and your answers go in by themselves; the agent adds its other decisions with `log_reasoning` and is reminded after 15 searches without one.
+Agents read it at `/exports/forensic_reasoning.md`, and the report job copies it next to the report.
 
 ## Evidence hashes
 
@@ -206,10 +242,10 @@ Evidence text that starts with `=` stays text in Excel. If you save a sheet as C
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
 
-- Three tools are always loaded: `case_status`, `run_query` and `ask_investigator`.
+- Five tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval` and `log_reasoning`. Together they are about 7,200 characters.
 - 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
 
-Measured with Claude Code 2.1.358: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
+Measured with Claude Code 2.1.358, before the last two of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
 if every tool were loaded, and 12,000 for the skeptic. Codex and older Ollama versions may load everything.
 
 ## How the agent queries OpenSearch
@@ -326,7 +362,7 @@ OLLAMA_NO_CLOUD=1
 **Ollama has no password.** Let only the SIFT VM's address reach that port.
 
 `rir-case` checks the server before it opens the case. It stops if the model is missing, can't call tools, runs in
-Ollama's cloud or has under 32,768 tokens of context, and it passes the real context size to Claude Code. Only private
+Ollama's cloud or has under 65,536 tokens of context, and it passes the real context size to Claude Code. Only private
 addresses are accepted. The firewall opens that one address and port, and closes it when the case ends.
 
 - **You need a GPU.** Ollama's docs ask for at least 24 GB of video memory for `qwen3-coder`, and more for long
@@ -377,7 +413,9 @@ rules tell the agent to save findings and notes as it goes, and `list_findings` 
 
 ## Known gaps
 
-Found in a review of the code on 25 December 2026. None is fixed yet.
+Each has a number and status in [issues.md](issues.md), with a plain version in [issues-desc.md](issues-desc.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
+
+Most were found in a review of the code on 25 December 2026. Everything listed here is still open.
 
 **Identity and access**
 
@@ -386,7 +424,7 @@ Found in a review of the code on 25 December 2026. None is fixed yet.
 | Any investigator can decide on any finding on the case | A colleague's key can approve a low-confidence finding nobody challenged | Limit who decides, and ask for a written reason to skip a check |
 | The skeptic uses the main agent's token | An agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | The agent can read its own token | It could end up in the model's context | A local helper that adds the token |
-| One access level, valid for 72 hours by default | Every agent can use all 32 tools | Narrower, shorter tokens |
+| One access level, valid for 72 hours by default | Every agent can use all 35 tools | Narrower, shorter tokens |
 | Approvals aren't signed | Someone with root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | Issuing and shutting off agents isn't logged | No record of who had access, or when | An identity log |
 | Names given to `case.py --by` aren't checked | Host records show who someone said they were. There is no SSO or MFA | Real sign-in on the host |
@@ -395,12 +433,13 @@ Found in a review of the code on 25 December 2026. None is fixed yet.
 
 **AI and performance**
 
-- No evals: nothing measures how well a real model investigates.
+- Nothing measures how well a real model investigates. The [lab](#the-lab-cases-with-a-known-answer) scores only the server's tools.
+- Nobody knows how often a real model will stop to ask, or whether people will start approving without reading.
+- During a pause, or before the go-ahead, only the agent's rules stop it from reading files directly on SIFT.
 - Tokens, cost and time per case aren't recorded, and there is no spending limit.
 - Compaction at 400,000 tokens may be too late for good recall. Try 150,000 to 200,000 with `--compact-at`.
 - The skeptic runs on the same model as the agent.
 - The case board slows down with size: a read took 0.02 seconds with 50 decided findings, 1.8 with 500, about 2 minutes with 3,000.
-- At the 32,768-token minimum for Ollama, the rules and tool list take about a third of the context.
 
 ## Not tested yet
 
@@ -412,9 +451,24 @@ Built without access to these, so expect to fix something on first use:
 - Any real model, from Anthropic or through Ollama: the agent's session was driven by a scripted stand-in
 - Codex
 - Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
-- How well a real model writes briefings, or challenges a finding
+- How well a real model follows the case start, approvals, claim labels and playbooks, or challenges a finding
 - A real model working out a log format. The formats in the tests were written by hand
 - Clock comparison and most artifacts on real multi-host data; the sample case has event logs and registry only
+
+## The lab: cases with a known answer
+
+`lab/make_case.py` makes up an intrusion at a small company: six hosts, about 44,000 events, as real `.plaso` files. The attacker's
+choices come from a seed, and the answer is written to a separate file. The Hayabusa CSVs are imitations. Needs plaso installed.
+
+```bash
+python lab/make_case.py /tmp/ev /tmp/hay /tmp/answer.json 101         # leave out 101 for a random case
+```
+
+Put the `.plaso` files in the case's evidence folder and run `host/process.sh` on each. It copies and exports them instead of parsing a disk.
+Copy each Hayabusa CSV into the matching `processed/<case>/<name>/` folder, then load the case as usual.
+
+`lab/score.py <server url> <ca.crt> <token file>=<answer.json> ...` asks the server for each step of the attack and checks what comes back.
+It uses no model. A pass means the evidence can be found, not that a model would find it. Change one thing, then score the same cases and some new ones.
 
 ## Tests
 

@@ -42,4 +42,9 @@ def add_groups(doc: dict) -> dict:
                           ("url_group", str(doc.get("url") or "").split("?")[0]), ("agent_group", doc.get("user_agent"))):
         if value := group(source):
             doc[field] = value
+    # Kerberos events have a "ServiceName" that is an account, not a Windows service.
+    if doc.get("event_id") in (4768, 4769, 4770, 4771):
+        doc.pop("service_group", None)
+    elif doc.get("service_group"):            # GoogleUpdaterService131.0.6395.67
+        doc["service_group"] = re.sub(r"(?<=[a-z])\d+(?:\.\d+){2,}$", "{version}", doc["service_group"])
     return doc

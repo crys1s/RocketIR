@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 IMAGE_EXT = {".img", ".dd", ".raw", ".iso", ".vmdk", ".e01"}
+EVIDENCE_EXT = IMAGE_EXT | {".plaso"}                              # a plaso file can be the evidence itself, with no image
 SEGMENT = re.compile(r"\.e(0[2-9]|[1-9]\d|[a-z]{2})$", re.I)      # E02..E99, EAA..
 TIMELINE = (".jsonl", ".json_line", ".jsonl.gz", ".json_line.gz", ".json.gz")
 HOSTNAME = re.compile(r'"hostname": "((?:[^"\\]|\\.)*)"')
@@ -72,7 +73,7 @@ def find_images(root: Path, previous: dict) -> list[dict]:
     old = {i["path"]: i for i in previous.get("images", [])}
     images = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in IMAGE_EXT or p.relative_to(root).parts[0] in ("logs", "memory"):
+        if not p.is_file() or p.suffix.lower() not in EVIDENCE_EXT or p.relative_to(root).parts[0] in ("logs", "memory"):
             continue
         parts = segments(p)
         stamp = [[s.name, s.stat().st_size, s.stat().st_mtime_ns] for s in parts]
@@ -80,7 +81,7 @@ def find_images(root: Path, previous: dict) -> list[dict]:
         digest = known["image_id"] if known and known["files"] == stamp else sha256(parts)
         images.append({"image_id": digest, "label": p.name, "path": str(p), "files": stamp})
     if not images:
-        raise MapError(f"No disk images found in {root}")
+        raise MapError(f"No disk images or .plaso files found in {root}")
 
     problems = []
     for field, what in (("label", "file name"), ("image_id", "content")):
@@ -136,7 +137,8 @@ def build(images_dir: Path, outputs_dir: Path, previous: dict | None = None,
             continue
         kind = kind_of(p)
         if kind is None:
-            warnings.append(f"Ignored (not a timeline or Hayabusa CSV): {p}")
+            if p.name != "SHA256SUMS.txt":                   # process.sh wrote it
+                warnings.append(f"Ignored (not a timeline or Hayabusa CSV): {p}")
             continue
         hits = match(p, outputs_dir, images)
         if len(hits) != 1:
@@ -149,6 +151,8 @@ def build(images_dir: Path, outputs_dir: Path, previous: dict | None = None,
             hits[0]["reported_names"] = dict(total.most_common())
 
     for i in images:
+        if i["path"].lower().endswith(".plaso") and not any(o["kind"] == "plaso_storage" for o in i["outputs"]):
+            i["outputs"].append({"kind": "plaso_storage", "path": i["path"]})     # count the export against the original
         for kind, n in collections.Counter(o["kind"] for o in i["outputs"]).items():
             if n > 1:
                 problems.append(f"{i['label']}: {n} {kind} files, expected one")

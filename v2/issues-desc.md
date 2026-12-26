@@ -1,0 +1,59 @@
+# Issues in plain words
+
+A short version of [issues.md](issues.md), with the same numbers.
+
+## Fixed
+
+| Issue | What was wrong | Now |
+|---|---|---|
+| RIR-001 | Searching for a file by its full path said "nothing found" even when the file was there | Full paths work |
+| RIR-002 | One computer's clock was 18 minutes slow and nobody was told, so events could look out of order | Wrong clocks are measured, or you're told they couldn't be checked |
+| RIR-003 | "No results" could mean "nothing happened" or "this computer never recorded it" | It says when a computer has no network log |
+| RIR-004 | Findings could be recorded with no briefing. We decided that's fine | Each finding shows which briefing it was based on, or that there was none |
+| RIR-005 | The list of unusual services was almost all normal ones | The normal ones are grouped or left out |
+| RIR-006 | The same file was listed twice, which wasted the agent's attention | It's listed once |
+| RIR-007 | Every computer showed a harmless warning when loaded | The warning is gone |
+| RIR-008 | Our made-up test cases left out a record real Windows keeps | They now include it |
+| RIR-009 | Our scoring tool marked some correct answers as wrong | It scores them fairly |
+| RIR-028 | Agents weren't told when you changed the briefing | They're told right away |
+| RIR-029 | You couldn't tell which briefing a finding was based on | It's recorded, and the report says if it changed |
+| RIR-031 | The agent could start before you had seen what evidence it had | It shows you the full list and waits for you to say go |
+| RIR-032 | Our stand-in test database refused a valid query | It accepts it |
+| RIR-024 | Small local models had little room left for evidence | They need twice as much room, and we now build for larger models |
+| RIR-033 | The agent could announce a big conclusion without asking you | It stops and waits for your yes |
+| RIR-034 | When a tool broke, the agent could quietly work around it | It stops and shows you the exact error |
+| RIR-035 | A finding could point to a record nobody had opened | Each record comes with the original and proof of where it was seen |
+| RIR-036 | The agent's reasoning was lost in long sessions | It's saved in forensic_reasoning.md |
+| RIR-037 | Facts and guesses looked the same | Each claim is marked as recorded, indicated or inferred |
+| RIR-038 | Our stand-in test database crashed on a normal time filter | It handles it |
+
+## Still open
+
+**Fix before using real cases**
+
+| Issue | What is wrong |
+|---|---|
+| RIR-010 | Any investigator can approve any finding, even a weak one nobody checked |
+| RIR-011 | The agent could pretend its work was checked by a second agent |
+| RIR-012 | Someone with full control of the server could change an approval without being noticed |
+| RIR-013 | The agent can see its own access key |
+| RIR-014 | Every agent can use every tool, for three days at a time |
+| RIR-015 | There's no record of who was given access, or when |
+| RIR-016 | The system trusts whatever name you type on the server |
+| RIR-017 | One database login can read every case |
+| RIR-018 | Another machine on the lab network could send false activity logs |
+| RIR-019 | We don't know yet how well a real AI model investigates |
+| RIR-030 | Nothing checks that every question you asked was answered, or every computer was looked at |
+
+**Cost, speed and clarity**
+
+| Issue | What is wrong |
+|---|---|
+| RIR-020 | Nothing tracks or limits what a case costs |
+| RIR-021 | Long sessions may be shortened too late, so the agent could forget details |
+| RIR-022 | The checking agent uses the same AI model, so it may make the same mistakes |
+| RIR-023 | The shared case board gets very slow with thousands of findings |
+| RIR-025 | The case overview is longer than it needs to be |
+| RIR-026 | Similar alerts aren't grouped, and long ones are cut short |
+| RIR-027 | Searching for a very short file name returns unrelated files |
+| RIR-039 | The agent may stop to ask too often. We need a real model to find out |

@@ -39,6 +39,39 @@ def input_(prompt, ask=input):
 
 
 input = input_
+
+
+def finding(f):
+    """Everything a person needs to judge one finding, with the original records."""
+    print(f"\n{f['id']}  version {f['version']}")
+    show("Title", f["title"]); show("By", f"{f['agent']}'s agent, {f['confidence']} confidence")
+    if f.get("big_conclusions"):
+        show("BIG", "This concludes: " + ", ".join(f["big_conclusions"]).replace("_", " "))
+    if f.get("maybe_big"):
+        show("CHECK", "Sounds like a big conclusion, but the agent didn't mark it: " + ", ".join(f["maybe_big"]).replace("_", " "))
+    for c in f.get("claims") or [{"text": f["observation"], "basis": "not marked", "refs": []}]:
+        show(c["basis"].upper()[:10], c["text"] + (f" Gap: {c['gap']}" if c.get("gap") else ""))
+    show("Means", f["interpretation"])
+    show("Confidence", f"{f['confidence']}: {f.get('why_this_confidence', 'no reason given')}")
+    show("Tried", f.get("tried_to_disprove", "NOT STATED: nobody said what could prove this wrong"))
+    for x in f.get("searches", []):
+        show("  search", f"{x['audit_id']} {x['tool']}: {x['matched']} matched. {json.dumps(x['args'])[:200]}")
+    show("Unsure of", f.get("unsure_about", "not stated"))
+    if c := f.get("challenge"):
+        show("Skeptic", "NOT CHALLENGED: " + c["strongest_objection"] if c["outcome"] == "not_challenged" else f"tried to disprove it: {c['outcome']}. Strongest objection: {c['strongest_objection']}")
+        for x in c["checks"]:
+            show("  checked", x)
+    else:
+        show("Skeptic", "NOT CHALLENGED YET")
+    originals = {o["ref"]: o for o in f.get("originals", [])}
+    for r in f["records"]:
+        show("Record", f"{r['image']} {r['at'] or 'no time'} {r['ref']} audit {r.get('audit_id', 'none')}")
+        if o := originals.get(r["ref"]):
+            show("  original", o["raw"][:700] + (f" ... {len(o['raw']) - 700:,} more characters, in the report's records file" if len(o["raw"]) > 700 else ""))
+        if "format_read_by" in r:
+            show("Check line", f"{r['line']} of {r['image']}: {r['format_read_by']}'s agent worked out this file's format. Time: {r['time_basis']}.")
+
+
 answer = server()
 if "error" in answer:
     sys.exit(answer["error"])
@@ -46,7 +79,56 @@ wanted = sys.argv[1:]
 for q in [] if wanted else answer.get("questions", []):
     print(f"\n{q['id']}  question from {q['agent']}'s agent")
     show("Asks", q["question"]); show("Because", q["reason"])
-    if draft := q.get("draft"):
+    if fault := q.get("fault"):
+        show("Tool", fault["tool"]); show("Error", fault["error"])
+        if fault.get("audit_id"):
+            show("Audit id", fault["audit_id"])
+        a = ""
+        while a not in ("f", "s"):
+            a = input("  The agent is paused. [f]ixed, let it go on, or [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": True, "text": input("  What was done? (the agent sees this) ").strip()}
+    elif ask := q.get("approval"):
+        show("Decision", ask["kind"].replace("_", " ").upper()); show("Against it", ask["against"])
+        for n, o in enumerate(q.get("options") or [], 1):
+            show("Or", o)
+        for r in ask["records"]:
+            show("Record", f"{r['image']} {r['at'] or 'no time'} {r['ref']} audit {r['audit_id']}")
+        if ask["finding"]:
+            f = next((x for x in answer["findings"] if x["id"] == ask["finding"]), None)
+            if f is None or f["version"] != ask["version"]:
+                show("NOTE", f"{ask['finding']} changed after this was asked. A yes won't count for the new version.")
+            else:
+                finding(f)
+        a = ""
+        while a not in ("y", "n", "s"):
+            a = input("  The agent is paused. Approve? [y]es, [n]o, [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": a == "y", "text": input("  Anything to add? (empty for nothing) " if a == "y" else "  What should it do instead? ").strip()}
+    elif start := q.get("start"):
+        print()
+        for part in (start["text"] or "No briefing was given. Any earlier one stays.").splitlines():
+            show("", part) if part.strip() else print()
+        print(f"\n  Evidence, {len(start['evidence'])} item(s):")
+        for r in start["evidence"]:
+            show("Item", f"{r['name']}: {r['status']}" + (f", {r['records']:,} records" if r.get("records") else "") + (f", {', '.join(r['computers'])}" if r.get("computers") else "") + (f", event logs from {r['from'][:16]} to {r['to'][:16]} UTC" if r.get("from") else ""))
+            if r.get("artifacts") or r.get("event_logs"):
+                show("  has", ", ".join(r["event_logs"] + r["artifacts"]))
+            if r.get("missing"):
+                show("  lacks", ", ".join(r["missing"]))
+            for x in r.get("problems", []):
+                show("  problem", x)
+            if "unchanged" not in r["integrity"]:
+                show("  hash", r["integrity"])
+        a = ""
+        while a not in ("y", "n", "s"):
+            a = input(f"\n  Go ahead, at {start['depth']} depth? [y]es, [n]o, [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": a == "y", "text": input("  Anything to add? (empty for nothing) " if a == "y" else "  What should change? ").strip()}
+    elif draft := q.get("draft"):
         for part in draft["text"].splitlines():
             show("", part) if part.strip() else print()
         a = ""
@@ -87,21 +169,7 @@ rows = [f for f in answer["findings"] if (f["id"] in wanted if wanted else f["st
 if not rows:
     print(f"{answer['case']}: no findings are waiting for you. {len(answer['findings'])} draft(s) on the board.")
 for f in rows:
-    print(f"\n{f['id']}  version {f['version']}")
-    show("Title", f["title"]); show("By", f"{f['agent']}'s agent, {f['confidence']} confidence")
-    show("Saw", f["observation"]); show("Means", f["interpretation"])
-    show("Confidence", f"{f['confidence']}: {f.get('why_this_confidence', 'no reason given')}")
-    show("Unsure of", f.get("unsure_about", "not stated"))
-    if c := f.get("challenge"):
-        show("Skeptic", "NOT CHALLENGED: " + c["strongest_objection"] if c["outcome"] == "not_challenged" else f"tried to disprove it: {c['outcome']}. Strongest objection: {c['strongest_objection']}")
-        for x in c["checks"]:
-            show("  checked", x)
-    else:
-        show("Skeptic", "NOT CHALLENGED YET")
-    show("Records", ", ".join(f"{r['image']} {r['at'] or 'no time'} {r['ref']}" for r in f["records"]) or "none")
-    for r in f["records"]:
-        if "format_read_by" in r:
-            show("Check line", f"{r['line']} of {r['image']}: {r['format_read_by']}'s agent worked out this file's format. Time: {r['time_basis']}.")
+    finding(f)
     for m in f.get("timeline", []):
         show("Timeline", f"{m['at']} {m['image']}: {m['what']}")
     for i in f.get("iocs", []):

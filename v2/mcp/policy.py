@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -127,6 +128,40 @@ async def audit(ctx, call_next):
         write(event="done", outcome=outcome, answer_sha256=digest, seconds=round(time.monotonic() - started, 3))
 
 
+REF = re.compile(r"\b[0-9a-f]{40}\b")
+_shown: dict[str, frozenset] = {}                # audit id -> record refs in that answer; answers never change
+
+
+def answer(case: str, call: str) -> dict | None:
+    """What a logged call returned."""
+    path = AUDIT / case / "answers" / f"{call}.json.gz"
+    if not re.fullmatch(r"[0-9a-f]{16}", call) or not path.exists():
+        return None
+    return json.loads(gzip.decompress(path.read_bytes()))
+
+
+def shown_in(case: str, refs: set[str], tools: set[str]) -> dict[str, str]:
+    """The newest logged search that showed each record to an agent. Its audit id proves where the record came from."""
+    out, asked = {}, [x for x in log_lines(case) if x.get("event") == "asked" and x.get("tool") in tools]
+    for x in reversed(asked):
+        call = x["call"]
+        if call not in _shown:
+            body = answer(case, call)
+            if body is None:
+                continue
+            _shown[call] = frozenset(REF.findall(json.dumps(body)))
+        for r in refs & _shown[call]:
+            out.setdefault(r, call)
+        if len(out) == len(refs):
+            break
+    return out
+
+
+def log_lines(case: str) -> list[dict]:
+    path = AUDIT / case / "mcp.jsonl"
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
 # ── manifest ─────────────────────────────────────────────────────────────────
 
 USABLE = ("ready", "ready_with_warnings")
@@ -150,6 +185,11 @@ def integrity(case: str) -> dict:
     return {k: v["status"] for k, v in known.items()} or {"status": "NOT REGISTERED: nobody has recorded or checked the evidence hashes"}
 
 
+def custody(case: str, name: str) -> dict:
+    path = CUSTODY / case / name
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def is_baseline(label: str) -> bool:
     """A clean reference image, named BASELINE-something. Used by rare_values and left out of everything else."""
     return label.upper().startswith("BASELINE")
@@ -162,7 +202,8 @@ def searchable(m: dict, image: str | None) -> dict:
 
 
 def clock_notes(m: dict, labels) -> list[str]:
-    return [f"{c['host']}'s clock ran {c['ahead_seconds']} s ahead of {c['compared_with']} ({c['from']} to {c['to']}). Times here are as recorded."
+    unsure = [h for h in m.get("clocks", {}).get("unknown", []) if h in set(labels)]
+    return ([f"Clocks not compared for {', '.join(unsure)}: too few shared logons. Don't rely on the order of events between them and other hosts."] if unsure else []) + [f"{c['host']}'s clock ran {c['ahead_seconds']} s ahead of {c['compared_with']} ({c['from']} to {c['to']}). Times here are as recorded."
             for c in m.get("clocks", {}).get("measured", []) if abs(c["ahead_seconds"]) >= 5 and {c["host"], c["compared_with"]} <= set(labels)][:5]
 
 

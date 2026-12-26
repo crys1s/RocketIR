@@ -24,7 +24,7 @@ install -d -m 750 -g adm /var/log/rir
 install -m 755 audit-hook.py call-log.py check-ollama.py check-identity.py launch /opt/rir/
 install -m 644 INSTRUCTIONS.md /opt/rir/INSTRUCTIONS.md
 install -m 755 rir rir-ok rir-survey rir-run rir-brief /usr/local/bin/
-install -d -m 755 /opt/rir/guides; install -m 644 guides/* /opt/rir/guides/
+install -d -m 755 /opt/rir/guides/playbooks; install -m 644 guides/*.* /opt/rir/guides/; install -m 644 guides/playbooks/* /opt/rir/guides/playbooks/
 install -m 755 rir-case rir-enter /usr/local/sbin/
 install -m 644 "$ca" /etc/rir/ca.crt
 cat /etc/ssl/certs/ca-certificates.crt "$ca" > /etc/rir/ca-bundle.crt

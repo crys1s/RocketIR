@@ -20,7 +20,8 @@
 ---
 
 > **RocketIR v2 is in [`v2/`](v2/README.md).** It's a rebuild with an MCP server, one agent per investigator, a shared case
-> board, and Word and Excel reports. It's a test build that hasn't run on real cases. The rest of this page describes v1.
+> board, investigation playbooks, and Word and Excel reports. It's a test build that hasn't run on real cases or with a real model.
+> See its [changelog](v2/CHANGELOG.md) and [open issues in plain words](v2/issues-desc.md). The rest of this page describes v1.
 
 ---
 

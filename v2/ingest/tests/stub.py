@@ -69,7 +69,7 @@ class Stub:
         if kind == "terms": return have is not None and self.low(field, have) in [self.low(field, x) for x in v]
         if kind == "range":
             t = datetime.fromisoformat
-            return have is not None and all({"gte": t(have) >= t(x), "lte": t(have) <= t(x)}[k] for k, x in v.items())
+            return have is not None and all({"gte": t(have) >= t(x), "lte": t(have) <= t(x), "gt": t(have) > t(x), "lt": t(have) < t(x)}[k] for k, x in v.items())
         if kind == "match":
             assert self.mapping[field]["type"] == "text"
             words = lambda s: set(re.findall(r"[\w.]+", s.lower()))
@@ -120,7 +120,7 @@ class Stub:
             rows = [{"key": k, "doc_count": len(v), **(self.aggs(a["aggs"], v) if "aggs" in a else {})} for k, v in groups.items()]
             rows.sort(key=lambda g: -g["doc_count"])
             if kind == "rare_terms": rows = [g for g in rows if g["doc_count"] <= b.get("max_doc_count", 1)]
-            for o in reversed(b.get("order", [])):
+            for o in reversed([o] if isinstance(o := b.get("order", []), dict) else o):
                 (by, way), = o.items()
                 rows.sort(key=lambda g: g["doc_count"] if by == "_count" else g[by]["value"], reverse=way == "desc")
             out[name] = {"buckets": rows[:b.get("size", 10)]}

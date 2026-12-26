@@ -63,11 +63,13 @@ class Case:
             sys.exit(f"STOPPED: {', '.join(changed)} changed after a person decided on it. Find out how before you report anything.")
         self.findings = [f for f in every if f["state"] == "LOGGED"] + [f for f in every if drafts and f["state"] in ("DRAFT", "ASKED")]
         self.drafts = [f for f in self.findings if f["state"] != "LOGGED"]
+        self.agreed = [f for f in every if f["state"] in ("DRAFT", "ASKED") and f["approvals"]]      # conclusions a person approved below high confidence
         self.left_out = sum(f["state"] in ("DRAFT", "ASKED") for f in every) if not drafts else 0
         self.manifest = read_json(state / "manifest.json", {"hosts": {}})
         self.logs = read_json(state / "logs.json", {})
         self.evidence = read_json(custody / "evidence.json", {})
         self.briefing, self.summary = records.approved_text(case, "briefing"), records.approved_text(case, "summary")
+        self.go_ahead = records.approved_text(case, "go_ahead")
         self.runs = {r: read_json(records.ROOT / case / "runs" / f"{r}.json", {}) for f in self.findings for r in f.get("runs", [])}
         self.made = datetime.now(timezone.utc).isoformat()
 
@@ -285,26 +287,50 @@ def report(c: Case, path: Path) -> None:
         for f in c.findings:
             r.p(f["title"] + ("" if f["state"] == "LOGGED" else " (draft)"), style="List Bullet")
     r.h("What we were asked to look at")
+    r.p("\n".join(filter(None, (c.about["title"], c.about.get("about")))), "As first described:")
     r.p(c.briefing["text"] if c.briefing else "No briefing was recorded for this case.")
+    if g := c.go_ahead:
+        r.p(f"{g['by']} saw the evidence list and let analysis start on {stamp(g['at'])} UTC, at {g['depth']} depth." + (f" They added: {g['note']}" if g["note"] else ""))
+        r.table(["Evidence", "Status", "Not available"], [26, 24, 50], [[x["name"], x["status"], ", ".join(x.get("missing", [])) or ""] for x in g["evidence"]])
+    else:
+        r.p("No go-ahead on the evidence list was recorded.")
 
     r.h("Findings")
     if not c.findings:
         r.p("There are no approved findings.")
     for n, f in enumerate(c.findings, 1):
         r.h(f"{n}. {f['title']}" + ("" if f["state"] == "LOGGED" else " (DRAFT, not approved)"), 2)
-        r.p(f["observation"], "What we saw.")
+        if f.get("claims"):
+            r.p("Recorded: a record says exactly this. Indicated: a record comes close. Inferred: reasoned from other facts.", "What we saw.")
+            r.table(["What we saw", "Basis", "What closes the gap"], [52, 13, 35], [[x["text"], x["basis"], x.get("gap") or ""] for x in f["claims"]])
+        else:
+            r.p(f["observation"], "What we saw.")
         r.p(f["interpretation"], "What it means.")
         r.p(f.get("why_this_confidence", "No reason was recorded."), f"Confidence: {f['confidence']}.")
+        if f.get("tried_to_disprove"):
+            r.p(f["tried_to_disprove"], "How we tried to prove it wrong.")
         r.p(f.get("unsure_about", "Not stated"), "What we're not sure about.")
+        if "briefing_at" in f and f["briefing_at"] != (c.briefing or {}).get("at"):
+            r.p("This was recorded " + ("under an earlier briefing." if f["briefing_at"] else "before there was a briefing."), "Note:")
         if ch := f["challenge"]:
             r.p(ch["strongest_objection"], "No one challenged this. Reason given:" if ch["outcome"] == "not_challenged" else f"{SKEPTIC[ch['outcome']]}. Strongest objection:")
         if f.get("mitre"):
             r.p(", ".join(f["mitre"]), "MITRE ATT&CK:")
-        r.table(["Record", "Type", "Host", "Time (UTC)"], [30, 26, 24, 24], [[x["ref"], kind_name(x.get("kind", "")), x.get("host") or x["image"], stamp(x["at"]) if x["at"] else "none"] for x in f["records"][:40]])
+        r.table(["Record", "Audit ID", "Type", "Host", "Time (UTC)"], [30, 17, 20, 20, 20], [[x["ref"], x.get("audit_id", "none"), kind_name(x.get("kind", "")), x.get("host") or x["image"], stamp(x["at"]) if x["at"] else "none"] for x in f["records"][:40]])
         for x in f["files_not_verified_by_server"]:
             r.p(f"{x['image']} {x['path']}, SHA-256 {x['sha256']}. Extracted by the agent and not checked by the server.", "File:")
         if f["state"] == "LOGGED":
             r.p(f"{f['id']}, version {f['version']}, approved by {f['decided_by']} on {stamp(f['decided_at'])} UTC.")
+
+    if c.agreed:
+        r.h("Other conclusions an investigator approved")
+        r.p("These are below high confidence, so they aren't in the case's findings.")
+        for f in c.agreed:
+            r.h(f["title"], 2)
+            r.p(f["interpretation"], f"{f['confidence'].capitalize()} confidence.")
+            r.p(f["tried_to_disprove"], "How we tried to prove it wrong.")
+            r.p(f["unsure_about"], "What we're not sure about.")
+            r.p("; ".join(f"{a['kind'].replace('_', ' ')}, approved by {a['by']} on {stamp(a['at'])} UTC" + (f" ({a['text']})" if a["text"] else "") for a in f["approvals"]) + f". {f['id']}, version {f['version']}.")
 
     r.h("Timeline")
     rows = c.timeline()
@@ -353,8 +379,14 @@ def main() -> int:
     name = f"{when(c.made):%Y%m%d-%H%M%S}" + ("-DRAFT" if c.drafts else "")
     report(c, folder / f"{c.id}-report-{name}.docx")
     workbook(c, folder / f"{c.id}-timeline-{name}.xlsx")
+    originals = [records.original(c.id, x["ref"]) for f in [*c.findings, *c.agreed] for x in f["records"]]
+    with open(folder / f"{c.id}-records-{name}.jsonl", "w") as out:              # every cited record as it was, with its hash and audit id
+        out.writelines(json.dumps(o, ensure_ascii=False) + "\n" for o in {o["ref"]: o for o in originals}.values())
+    why = Path(ENV("RIR_EXPORTS", "/exports")) / c.id / "forensic_reasoning.md"
+    if why.exists():
+        (folder / "forensic_reasoning.md").write_text(why.read_text())
     print(f"{len(c.findings) - len(c.drafts)} approved findings, {len(c.drafts)} drafts, {len(c.timeline())} timeline entries, {len(c.iocs())} indicators\n"
-          f"Written to reports/{c.id}: {c.id}-report-{name}.docx and {c.id}-timeline-{name}.xlsx")
+          f"Written to reports/{c.id}: {c.id}-report-{name}.docx, {c.id}-timeline-{name}.xlsx, {c.id}-records-{name}.jsonl" + (" and forensic_reasoning.md" if why.exists() else ""))
     return 0
 
 

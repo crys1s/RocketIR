@@ -2,7 +2,7 @@
 import gzip, sys, unittest
 from pathlib import Path
 from test_ingest import Base, T0, evtx
-import clock, formats, ingest, loader
+import clock, formats, groups, ingest, loader
 from groups import group
 
 G = "{0000000%d-1111-2222-3333-444444444444}"
@@ -58,6 +58,10 @@ class Clocks(Base):
             w.see({"ts_us": us, "record_id": r, "channel": "Security", "event_id": 4624})
         self.assertEqual((w.report()["went_back"], len(w.report()["order_not_checked"])), ([], 1))
 
+    def test_service_groups(self):
+        g = lambda name, eid: groups.add_groups({"service_name": name, "event_id": eid}).get("service_group")
+        self.assertEqual((g("GoogleUpdaterService131.0.6395.67", 7045), g("WS-07$", 4769), g("PSEXESVC", 7045)), ("googleupdaterservice{version}", None, "psexesvc"))
+
     def test_between_hosts(self):
         s, day = 10**6, 86400 * 10**6
         def pair(n, at, delay, ahead): return ("g%d" % n, at * s + T0, "before"), ("g%d" % n, at * s + T0 + (delay + ahead) * s, "after")
@@ -68,6 +72,8 @@ class Clocks(Base):
             r = clock.between(hosts(ahead)); self.assertEqual([(m["host"], m["compared_with"], m["ahead_seconds"]) for m in r["measured"]], [("WS", "DC", ahead)])
             self.assertEqual(r["unknown"], ["LONE"])
         self.assertEqual(clock.between(hosts(5, (100, 4000, 9000)))["measured"], [])                             # no agreement: unknown, not a guess
+        one = [pair(i, i * 86400, 0.05, -1092) for i in range(4)]                                               # one logon a day is still enough
+        r = clock.between({"DC": [x for x, _ in one], "WS": [y for _, y in one]})["measured"]; self.assertEqual([(m["host"], m["ahead_seconds"]) for m in r], [("WS", -1092)])
         a, b = hosts(300), hosts(0)
         two = {h: a[h] + [(g + "x", t + day, r) for g, t, r in b[h]] for h in a}
         self.assertEqual([m["ahead_seconds"] for m in clock.between(two)["measured"]], [300, 0])                 # it changed overnight

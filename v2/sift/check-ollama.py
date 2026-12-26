@@ -5,7 +5,7 @@
 """
 import json, sys, urllib.error, urllib.request
 
-SMALLEST = 32768   # below this the rules and tool list leave too little room for evidence
+SMALLEST = 65536   # below this the rules and tool list leave too little room for evidence
 base, model = sys.argv[1].rstrip("/"), sys.argv[2]
 web = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

@@ -55,6 +55,9 @@ def setUpModule():
     year = time.gmtime().tm_year
     for n, extra in enumerate(([], [], ["--local-only"], []), 1):
         assert run("new", f"case {n}", "--by", "lionel", *extra).strip() == f"ir-{year}-{n:04d}"
+    (D / "brief.txt").write_text("Test case. Find out what happened.")
+    for case in (LAB, FLEET):
+        run("briefing", case, "--by", "lionel", "--file", str(D / "brief.txt"))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext",
                     "subjectAltName=DNS:localhost", "-keyout", D / "k", "-out", D / "c"], check=True, capture_output=True)
     def plaso(n, kind, **e): return {"data_type": kind, "timestamp": T0 + n * 10**6, "timestamp_desc": "x", "display_name": "NTFS:\\x", "message": "m", **e}
@@ -62,6 +65,8 @@ def setUpModule():
     load(stub, FLEET, "img3", "out3", {"PC1.E01": (pc(1), None), "PC2.E01": (pc(2), None), "BASELINE-WIN11.E01": ([plaso(1, "windows:registry:bam", path="C:\\Windows\\rare-but-normal.exe"), evtx(9, T0 + 9 * 10**6)], None),
         "PC3.E01": (pc(3, plaso(2, "windows:registry:appcompatcache", path="C:\\ProgramData\\odd.exe"), plaso(3, "windows:registry:bam", path="C:\\Windows\\rare-but-normal.exe"),
                        plaso(4, "fs:stat:ntfs", filename="\\$MFT", path_hints=["\\ProgramData\\odd.exe"], attribute_type=16)), None)})
+    for case in (LAB, FLEET, OTHER):
+        run("go-ahead", case, "--by", "lionel")
     logs = D / f"evidence/{LAB}/logs"; logs.mkdir(parents=True, exist_ok=True)
     (logs / "fw01.log").write_text("".join(f"2020-09-13T12:26:{n:02d}Z fw01 action=allow srcip=203.0.113.9 dstip=10.0.0.5 dstport=3389 sent={n}00\n" for n in range(40, 50)))
     (logs / "fw01.conf").write_text("hostname fw01\naccess-list OUT permit ip any any\n"); (logs / "tool.bin").write_bytes(b"\0\1\2" * 50); (logs / "link").symlink_to("/etc/passwd")
@@ -112,8 +117,17 @@ class T(unittest.TestCase):
     def setUp(self): stub.down = stub.partial = False
     def go(self, work, tok=None): return asyncio.run(session(tok or self.tok, work))
     def call(self, tool, /, _tok=None, **a):
+        if tool in ("record_finding", "revise_finding") and "observation" in a:           # short form: one claim, and a search behind it
+            refs = a.pop("refs", []); text = a.pop("observation")
+            a["claims"] = [dict(text=text, basis="recorded", refs=refs) if refs or a.get("files") else dict(text=text, basis="inferred", gap="Reasoned from the indicators cited")]
+            a = {"tried_to_disprove": "Looked for records that contradict it and found none", "big_conclusions": [], **a}
+            if a["confidence"] != "low" and "searches" not in a: a["searches"] = [self.call("run_query", _tok, why="anything against it", query={"match_all": {}}, limit=0)["audit_id"]]
         async def w(c, call): return await call(tool, **a)
         return self.go(w, _tok)
+    def fixed(self, key=None):
+        """A person says the broken tool is repaired."""
+        for q in self.web("/decisions", key or self.key)[1]["questions"]:
+            if q.get("fault"): self.assertEqual(self.web("/answers", key or self.key, {"id": q["id"], "ok": True, "text": "Restarted it"})[0], 200)
     def web(self, path, key, body=None):
         k = dict(verify=ssl.create_default_context(cafile=str(D / "c")), headers={"Authorization": f"Bearer {key}"})
         url = f"https://localhost:{PORT}{path}"
@@ -172,11 +186,11 @@ class T(unittest.TestCase):
         self.assertEqual(self.call("logons", image="BAD.E01")["status"], "not_ready")
         self.assertTrue(any("WEB02.E01: no records" in n for n in self.call("logons", logon_type=10)["notes"]))
         self.assertEqual(self.call("logons", image="DC01.E01", logon_type=5)["status"], "no_results")
-        stub.partial = True; self.assertEqual(self.call("logons", image="DC01.E01")["status"], "search_failed")
+        stub.partial = True; self.assertEqual(self.call("logons", image="DC01.E01")["status"], "search_failed"); self.fixed()
         stub.down = True
         for t, a in (("logons", {}), ("export_dataset", {"why": "x"}), ("get_record", {"ref": "x"}), ("describe_data", {})):
-            self.assertEqual(self.call(t, **a)["status"], "search_failed", t)
-        self.assertEqual(self.finding(refs=["x"])["status"], "refused")
+            r = self.call(t, **a); self.assertEqual(r["status"], "search_failed", t); self.assertIn("Exact error: ", str(r)); self.assertIn("STOP", str(r)); self.fixed()
+        self.assertEqual(self.finding(refs=["x"], confidence="low")["status"], "search_failed"); self.fixed()
 
     def test_processes_and_wildcards(self):
         a = self.call("process_executions", name="CERTUTIL.EXE")
@@ -220,8 +234,8 @@ class T(unittest.TestCase):
         self.assertEqual(Q(T("image", "BAD.E01"))["total"], 0); self.assertTrue(any("BAD.E01 is NOT included" in n for n in Q({"match_all": {}})["notes"]))
         self.assertEqual(Q({"match_all": {}}, image="BAD.E01")["status"], "not_ready")
         self.assertTrue(any("WEB02.E01 has no security" in n for n in Q(T("channel", "Security"))["notes"]))
-        stub.partial = True; self.assertEqual(Q({"match_all": {}})["status"], "search_failed"); stub.partial = False
-        stub.down = True; self.assertEqual(Q({"match_all": {}})["status"], "search_failed"); stub.down = False
+        stub.partial = True; self.assertEqual(Q({"match_all": {}})["status"], "search_failed"); stub.partial = False; self.fixed()
+        stub.down = True; self.assertEqual(Q({"match_all": {}})["status"], "search_failed"); stub.down = False; self.fixed()
         e = self.call("export_dataset", why="own query", query={"bool": {"filter": [T("event_id", 4624)], "must_not": [T("logon_type", 3)]}})
         self.assertEqual((e["status"], e["rows"]), ("ok", 1)); self.assertEqual(self.call("export_dataset", why="bad", query=T("nope", 1))["status"], "bad_query")
         run("shut-off", OTHER)
@@ -435,15 +449,116 @@ class T(unittest.TestCase):
         ref = self.call("logons", logon_type=10)["rows"][0]["ref"]; f = self.finding(refs=[ref])["id"]
         self.assertIn("why_this_confidence", self.call("list_findings", id=f)["findings"][0]); self.assertEqual(self.call("list_findings", id="F-none")["status"], "refused")
 
+    def test_silence_is_explained(self):
+        t = token(FLEET, "sia")
+        for path in ("C:\\ProgramData\\odd.exe", "c:\\programdata\\ODD.exe", "\\\\?\\C:\\ProgramData\\odd.exe", "\\ProgramData\\odd.exe"):
+            r = self.call("file_activity", t, path_contains=path); self.assertEqual((r["status"], r["rows"][0]["file_path"]), ("ok", "\\ProgramData\\odd.exe"), path)
+            self.assertEqual("every drive" in str(r["notes"]), ":" in path)
+        self.assertEqual(self.call("file_activity", t, path_contains="C:\\ProgramData\\never.exe")["status"], "no_results")
+        self.assertIn("app\\1.0.1\\ok.exe", self.call("programs_run", t, path_contains="C:\\Users\\u1\\AppData")["rows"][0]["file_path"] + str(self.call("programs_run", t, path_contains="C:\\Users\\u1\\AppData")["rows"]).replace("\\\\", "\\"))
+        q = {"wildcard": {"file_path": {"value": "C:\\\\ProgramData\\\\odd*"}}}; self.assertIn("drive letter", str(self.call("run_query", t, why="path with a drive", query=q)["notes"]))
+        self.assertIn("No network connection log", str(self.call("search_events", t, event_ids=[3])["notes"])); self.assertNotIn("No network", str(self.call("search_events", t, event_ids=[4624])["notes"]))
+        for q in ({"term": {"dst_ip": "8.8.8.8"}}, {"term": {"event_id": 3}}, {"terms": {"event_id": [3]}}):
+            self.assertIn("No network connection log", str(self.call("run_query", t, why="connections out", query=q)["notes"]), q)
+        self.assertNotIn("No network", str(self.call("run_query", t, why="a different event", query={"term": {"event_id": 300}})["notes"]))
+        self.assertIn("Clocks not compared", str(self.call("search_events", t, event_ids=[4624])["notes"])); run("shut-off", FLEET, "sia")
+
+    def test_same_moment_shown_once(self):
+        row = lambda ref, desc, at="t1": {"ref": ref, "image": "A", "data_type": "fs:stat:ntfs", "@timestamp": at, "file_path": "\\x", "time_desc": desc}
+        got = server.merged([row("1", "Creation Time"), row("2", "Content Modification Time"), row("3", "Creation Time", "t2")])
+        self.assertEqual([(r["ref"], r.get("same_moment")) for r in got], [("1", {"Content Modification Time": "2"}), ("3", None)])
+
     def test_briefing(self):
-        t, k = keys(OTHER, "bree"); self.assertTrue(self.call("case_status", t)["briefing"].startswith("NONE"))
-        text = "EDR alert on SECRET at 02:00. Did they reach the file server?"
-        q = self.call("draft_text", t, kind="briefing", text=text); self.assertEqual(q["status"], "waiting"); self.assertTrue(self.call("case_status", t)["briefing"].startswith("NONE"))
+        t, k = keys(OTHER, "bree"); s = self.call("case_status", t); self.assertTrue(s["briefing"].startswith("NONE")); self.assertEqual(s["description"], "case 2")
         self.assertEqual(self.web("/texts", t, {"kind": "briefing", "text": "agents can't write this"})[0], 401)
-        self.assertEqual(self.web("/answers", k, {"id": q["question_id"], "ok": True, "text": ""})[0], 200); self.assertEqual(self.call("case_status", t)["briefing"], text)
         self.assertEqual(self.web("/texts", k, {"kind": "briefing", "text": "Out of scope: HR laptops"})[0], 200); self.assertEqual(self.call("case_status", t)["briefing"], "Out of scope: HR laptops")
+        self.assertIn("briefing changed", str(self.call("read_messages", t)))
         self.assertIn("no logged findings", self.call("draft_text", t, kind="summary", text="x" * 50)["note"]); self.assertIn("HR laptops", run("briefing", OTHER))
-        (D / "b.txt").write_text("From the host"); self.assertIn("approved by lionel", run("briefing", OTHER, "--by", "lionel", "--file", str(D / "b.txt"))); run("shut-off", OTHER, "bree")
+        (D / "b.txt").write_text("From the host"); self.assertIn("approved by lionel", run("briefing", OTHER, "--by", "lionel", "--file", str(D / "b.txt")))
+        self.assertIn("briefing changed", str(self.call("read_messages", t))); run("shut-off", OTHER, "bree")
+
+    def test_case_start(self):
+        case = run("new", "PCs acting weird after an email", "--by", "lionel", "--about", "Reception noticed first").strip(); t, k = keys(case, "stan"); t2 = token(case, "sue")
+        self.assertEqual(self.call("start_case", t)["status"], "refused")                                     # nothing to look at yet
+        (D / f"state/{case}").mkdir(parents=True, exist_ok=True); m = json.loads((D / f"state/{FLEET}/manifest.json").read_text()); m["case"] = case
+        (D / f"state/{case}/manifest.json").write_text(json.dumps(m)); (D / f"custody/{case}/evidence.json").write_text(json.dumps({"x.E01": {"label": "x.E01", "status": "unchanged", "bytes": 5, "sha256": "ab"}}))
+        blocked = {"describe_data": {}, "hayabusa_alerts": {}, "logons": {}, "process_executions": {}, "persistence_changes": {}, "programs_run": {}, "file_activity": {}, "user_activity": {}, "search_events": {},
+                   "timeline_around": {"at": "2020-01-01", "image": "PC1.E01"}, "get_record": {"ref": "x"}, "run_query": {"why": "before the go-ahead", "query": {"match_all": {}}}, "rare_values": {"field": "proc_group"}, "export_dataset": {"why": "before the go-ahead"}}
+        def tried(): return {n: self.call(n, t, **a) for n, a in blocked.items()}
+        for n, r in tried().items(): self.assertEqual(r["status"], "not_ready", n); self.assertIn("start_case", str(r), n)
+        s = self.call("case_status", t); self.assertEqual(s["description"], "PCs acting weird after an email\nReception noticed first"); self.assertTrue(s["go_ahead"].startswith("NOT GIVEN"))
+        r = self.call("start_case", t, triggered_by="A strange email", questions=["Who opened it?", "Did it spread?"], depth="comprehensive"); self.assertEqual(r["status"], "waiting")
+        got = {x["name"]: x for x in r["evidence"]}; self.assertEqual(set(got), {"PC1.E01", "PC2.E01", "PC3.E01", "BASELINE-WIN11.E01", "x.E01"}); self.assertIn("NOT LOADED", got["x.E01"]["status"])
+        self.assertIn("prefetch", got["PC1.E01"]["missing"]); self.assertIn("Sysmon (network connections)", got["PC1.E01"]["missing"]); self.assertIn("bam", got["PC1.E01"]["artifacts"]); self.assertIn("NOT REGISTERED", got["PC1.E01"]["integrity"])
+        self.assertEqual(self.call("start_case", t)["status"], "refused")                                     # one at a time
+        self.assertTrue(all(x["status"] == "not_ready" for x in tried().values()))                             # asking isn't enough
+        self.assertEqual(self.web("/answers", t, {"id": r["question_id"], "ok": True, "text": ""})[0], 401)   # nor can the agent approve itself
+        self.assertEqual(self.web("/answers", k, {"id": r["question_id"], "ok": False, "text": "Ask me about the server first"})[0], 200); self.assertEqual(self.call("logons", t)["status"], "not_ready")
+        r = self.call("start_case", t, triggered_by="A strange email", questions=["Who opened it?", "Did it spread?"], depth="comprehensive")
+        self.assertEqual(self.web("/answers", k, {"id": r["question_id"], "ok": True, "text": "Leave PC2 alone"})[0], 200)
+        s = self.call("case_status", t); self.assertIn("2. Did it spread?", s["briefing"]); self.assertEqual((s["go_ahead"]["depth"], s["go_ahead"]["note"], s["go_ahead"]["by"]), ("comprehensive", "Leave PC2 alone", "stan"))
+        self.assertIn("Leave PC2 alone", str(self.call("read_messages", t2))); self.assertNotIn("evidence_changed_since_go_ahead", s)
+        (D / f"custody/{case}/evidence.json").write_text(json.dumps({n: {"label": n, "status": "unchanged", "bytes": 5, "sha256": "ab"} for n in ("x.E01", "late.E01")}))
+        self.assertEqual(self.call("case_status", t)["evidence_changed_since_go_ahead"]["what"], ["late.E01"])
+        r = self.call("start_case", t); self.web("/answers", k, {"id": r["question_id"], "ok": True, "text": ""})
+        s = self.call("case_status", t); self.assertIn("Did it spread?", s["briefing"]); self.assertEqual(s["go_ahead"]["depth"], "standard"); self.assertNotIn("evidence_changed_since_go_ahead", s)
+        run("shut-off", case)
+
+    def test_broken_tool_pauses(self):
+        t, k = keys(LAB, "faye"); stub.down = True; r = self.call("logons", t); stub.down = False
+        self.assertEqual(r["status"], "search_failed"); self.assertIn("503", r["notes"][0]); self.assertNotIn("rir_read:", r["notes"][0])
+        for n, a in (("logons", {}), ("run_query", {"why": "around it", "query": {"match_all": {}}}), ("export_dataset", {"why": "x"})): self.assertEqual(self.call(n, t, **a)["status"], "paused", n)
+        self.assertIn("503", self.call("case_status", t)["paused"]); self.assertEqual(self.call("logons")["status"], "ok")     # a teammate isn't paused
+        q = [x for x in self.web("/decisions", k)[1]["questions"] if x["agent"] == "faye"]; self.assertEqual([x["fault"]["tool"] for x in q], ["logons"])
+        self.assertEqual(self.web("/answers", t, {"id": q[0]["id"], "ok": True, "text": ""})[0], 401)                                      # it can't clear itself
+        self.assertEqual(self.web("/answers", k, {"id": q[0]["id"], "ok": True, "text": "Restarted the database"})[0], 200); self.assertEqual(self.call("logons", t)["status"], "ok")
+        r = self.call("ask_investigator", t, question="icat failed. What now?", why_unsure="icat: Cannot read block 512", failed_tool="icat"); self.assertEqual(r["status"], "paused"); self.assertEqual(self.call("logons", t)["status"], "paused")
+        self.web("/answers", k, {"id": r["question_id"], "ok": True, "text": "Remounted"}); self.assertEqual(self.call("logons", t)["status"], "ok"); run("shut-off", LAB, "faye")
+
+    def test_big_decisions_need_a_yes(self):
+        t, k = keys(LAB, "abby"); A = lambda **a: self.call("ask_approval", t, **{**dict(decision="change_direction", proposal="Leave the RDP lead and look at certutil", evidence_for="certutil ran right after", evidence_against="It may be an admin's own work"), **a})
+        self.call("logons", t); r = A(); self.assertEqual(r["status"], "waiting"); self.assertEqual(self.call("logons", t)["status"], "paused"); self.assertIn("One stop", A()["note"])
+        self.assertEqual(self.web("/answers", t, {"id": r["question_id"], "ok": True, "text": ""})[0], 401)
+        self.web("/answers", k, {"id": r["question_id"], "ok": False, "text": "Finish the RDP lead first"}); self.assertEqual(self.call("logons", t)["status"], "ok"); self.assertIn("Finish the RDP lead", str(self.call("read_messages", t)))
+        self.assertIn("needs its proof", A(decision="ruled_out")["note"])
+        none = self.call("run_query", t, why="any use of that account", query={"term": {"user": "nobody-here"}}); self.assertEqual(none["status"], "no_results")
+        base = dict(title="The account was not used", claims=[dict(text="No record on any loaded host names this account", basis="inferred", gap="An empty search over every loaded host")], interpretation="It was probably not used, on the hosts we have",
+                    confidence="medium", why_this_confidence="One search over all hosts found nothing", unsure_about="Hosts that were not collected", tried_to_disprove="Searched every host for the account name", searches=[none["audit_id"]])
+        self.assertIn("at least one record", self.call("record_finding", t, **base, big_conclusions=[])["note"])
+        f = self.call("record_finding", t, **base, big_conclusions=["ruled_out"]); self.assertEqual(f["status"], "saved", f); self.assertIn("big conclusion", f["next"])
+        self.assertIn("in its big_conclusions", A(decision="root_cause", finding=f["id"])["note"])
+        look = lambda: self.call("list_findings", t, id=f["id"])["findings"][0]["approvals"]
+        q = A(decision="ruled_out", finding=f["id"]); self.assertEqual(look(), []); self.web("/answers", k, {"id": q["question_id"], "ok": True, "text": "Agreed"}); self.assertEqual([x["kind"] for x in look()], ["ruled_out"])
+        self.call("revise_finding", t, id=f["id"], **base, big_conclusions=["ruled_out"]); self.assertEqual(look(), []); run("shut-off", LAB, "abby")      # a new version needs a new yes
+
+    def test_proof(self):
+        t = token(LAB, "pru"); hit = self.call("logons", t, image="DC01.E01", logon_type=10); ref = hit["rows"][0]["ref"]; claim = lambda **c: [{**dict(text="Admin logged on over RDP", basis="recorded", refs=[ref]), **c}]
+        F = lambda **a: self.call("record_finding", t, **{**dict(title="RDP from outside", claims=claim(), interpretation="Likely stolen credentials", confidence="medium", why_this_confidence="One log shows it directly", unsure_about="Remote admins",
+                                  tried_to_disprove="Looked for earlier logons from there", searches=[hit["audit_id"]], big_conclusions=[]), **a})
+        f = F(); self.assertEqual(f["status"], "saved", f); r = self.call("list_findings", t, id=f["id"])["findings"][0]
+        self.assertEqual(r["searches"][0]["tool"], "logons"); self.assertRegex(r["records"][0]["audit_id"], "^[0-9a-f]{16}$")
+        o = json.loads((D / f"findings/{LAB}/originals/{ref}.json").read_text()); import hashlib; self.assertEqual(hashlib.sha256(o["raw"].encode()).hexdigest(), r["records"][0]["sha256"]); self.assertIn("203.0.113.9", o["raw"])
+        self.assertIn("proved this wrong", F(searches=[])["note"]); self.assertIn("isn't the audit_id", F(searches=["0" * 16])["note"]); self.assertIn("isn't the audit_id", F(searches=["../../etc/passwd"])["note"])
+        bad = self.call("logons", t, image="BAD.E01")["audit_id"]; self.assertIn("shows nothing either way", F(searches=[bad])["note"])
+        self.assertIn("at least one record", F(claims=claim(refs=[]))["note"])
+        self.assertIn("doesn't say", F(claims=claim(basis="indicated"))["note"]); self.assertIn("how you reasoned", F(claims=claim(basis="inferred"))["note"]); self.assertEqual(F(claims=claim(basis="certain"))["status"], "REJECTED")
+        self.assertIn("record states directly", F(confidence="high", claims=claim(basis="indicated", gap="It shows the logon, not the person"))["note"])
+        self.assertIn("root_cause", F(interpretation="This is the root cause of it all")["check"])
+
+    def test_reasoning(self):
+        t = token(LAB, "remy"); n = [self.call("logons", t) for _ in range(15)][-1]; self.assertIn("log_reasoning", str(n["notes"]))
+        r = self.call("log_reasoning", t, decision="Look at certutil next\n## fake heading", why="It ran after the logon", evidence_against="Admins use it too; will check the parent", alternatives=["Follow the address first"]); self.assertEqual(r["status"], "saved")
+        text = (D / f"exports/{LAB}/forensic_reasoning.md").read_text(); self.assertIn("**Look at certutil next ## fake heading**", text); self.assertNotIn("\n## fake", text); self.assertIn("Evidence against: Admins use it too", text)
+        self.assertNotIn("log_reasoning", str(self.call("logons", t)["notes"])); self.assertIn("certutil next", str(self.call("case_status", t)["recent_reasoning"])); run("shut-off", LAB, "remy")
+
+    def test_findings_need_no_briefing(self):
+        t = token(LAB, "noa"); ref = self.call("run_query", t, why="any record will do", query={"match_all": {}}, limit=1)["rows"][0]["ref"]
+        f = dict(title="Before a briefing", observation="Something was seen", interpretation="It means something", confidence="low", why_this_confidence="There is one record of it", unsure_about="All of it", refs=[ref])
+        texts = D / f"findings/{LAB}/texts.jsonl"; was = texts.read_text(); texts.write_text("".join(x + "\n" for x in was.splitlines() if '"briefing"' not in x))
+        try: early = self.call("record_finding", t, **f)
+        finally: texts.write_text(was)
+        late = self.call("record_finding", t, **f); self.assertEqual((early["status"], late["status"]), ("saved", "saved"))
+        self.assertIsNone(self.call("list_findings", t, id=early["id"])["findings"][0]["briefing_at"]); self.assertTrue(self.call("list_findings", t, id=late["id"])["findings"][0]["briefing_at"]); run("shut-off", LAB, "noa")
 
     def test_scripts_are_kept(self):
         import hashlib
@@ -467,7 +582,7 @@ class T(unittest.TestCase):
         def make(*flags):
             sys.argv = ["report", FLEET, *flags]
             with redirect_stdout(StringIO()): report.main()
-            new = sorted((D / f"reports/{FLEET}").iterdir(), key=lambda p: p.stat().st_mtime)[-2:]
+            new = sorted((D / f"reports/{FLEET}").iterdir(), key=lambda p: p.stat().st_mtime)[::-1]
             return openpyxl.load_workbook(next(p for p in new if p.suffix == ".xlsx")), "\n".join(x.text for x in docx.Document(next(p for p in new if p.suffix == ".docx")).element.body.iter() if x.tag.endswith("}t") and x.text)
         x, w = make(); self.assertEqual(x.sheetnames, ["Timeline", "IOCs", "Findings", "Evidence", "Gaps"])
         self.assertEqual([(x["Timeline"]["C2"].value, x["Timeline"]["C2"].data_type), x["Timeline"].max_row, x["IOCs"]["B2"].value], [("=cmd|calc odd.exe appeared", "s"), 2, "odd.exe"])
@@ -497,9 +612,9 @@ class T(unittest.TestCase):
         raw = bytearray((root / "WEB.E01").read_bytes()); raw[len(raw) // 2] ^= 1; (root / "WEB.E01").write_bytes(raw); self.assertIn("PROBLEM  WEB.E01: CHANGED", E("verify", "--by", "x", ok=False))
         (root / "WEB2.E01").write_bytes(raw); self.assertIn("WEB2.E01: MISMATCH: ewfverify", E("add", "--by", "x", ok=False))
 
-    def test_only_three_tools_load_at_once(self):
+    def test_only_a_few_tools_load_at_once(self):
         async def w(c, call): return [t for t in (await c.list_tools()).tools]
-        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator"})
+        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"})
         self.assertFalse([t.name for t in tools if t.name not in server.mcp.instructions]); self.assertLess(len(server.mcp.instructions), 4096)
 
     def test_messages_stay_in_the_case(self):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cases, agent identities and findings. Runs on the container host only, as root.
 
-  case.py new       "<title>" --by NAME [--local-only]   open a case; prints its number
+  case.py new       "<what happened, in a few words>" --by NAME [--about TEXT] [--local-only]   open a case; prints its number
   case.py cases                                          list cases
   case.py agent     <case> <name> --vm IP [--hours 72]   give an investigator an agent (keys shown once)
   case.py agents    <case>                               who is on a case
@@ -12,6 +12,7 @@
   case.py evidence  <case> verify --by NAME              hash everything again and compare
   case.py evidence  <case>                               what was recorded, and who checked it when
   case.py briefing  <case> [--by NAME --file TEXT]       show or set what the agents should work on
+  case.py go-ahead  <case> [--by NAME --depth DEPTH]     show the evidence list, and let analysis start
   case.py findings  <case>                               the case's findings, then drafts
   case.py crosscheck <case>                              compare the agents' logs with the server's
 """
@@ -80,7 +81,7 @@ def new(a):
     with change(data_dir() / "secrets/cases.json") as cases:
         n = max((int(c[-4:]) for c in cases if c.startswith(f"ir-{year}-")), default=0) + 1
         case = f"ir-{year}-{n:04d}"
-        cases[case] = {"title": a.title, "opened_by": a.by, "local_only": a.local_only, "opened": datetime.now(timezone.utc).isoformat()}
+        cases[case] = {"title": a.title, "about": a.about, "opened_by": a.by, "local_only": a.local_only, "opened": datetime.now(timezone.utc).isoformat()}
         for d in ("evidence", "processed", "exports"):
             folder = data_dir() / d / case
             folder.mkdir()
@@ -277,19 +278,44 @@ def write_custody(folder: Path, at: str, by: str, did: str) -> None:
     os.chmod(folder / "custody.jsonl", 0o644)
 
 
+def decide(case: str, by: str, entry: dict, tell: str) -> None:
+    """Save what a person decided on the host, and tell the case's agents."""
+    folder, at = records.ROOT / case, datetime.now(timezone.utc).isoformat()
+    folder.mkdir(exist_ok=True)
+    for name, e in (("texts", {**entry, "by": by, "written_by": by, "at": at}),
+                    ("messages", {"id": f"M-{secrets.token_hex(4)}", "at": at, "from": f"investigator {by}", "to": "team", "text": tell, "refs": [], "about": None, "verified_person": True})):
+        with open(folder / f"{name}.jsonl", "a") as f:
+            f.write(json.dumps(e) + "\n")
+        if os.geteuid() == 0:                                       # the MCP server adds to these too
+            for p in (folder, folder / f"{name}.jsonl"):
+                os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
+
+
+def go_ahead(a):
+    known(a.case)
+    records.ROOT = data_dir() / "findings"
+    state = data_dir() / "state" / a.case
+    rows = records.evidence_list(load(state / "manifest.json"), load(state / "logs.json"), load(data_dir() / "custody" / a.case / "evidence.json"))
+    for r in rows:
+        print(plain(f"{r['name']}\n  {r['status']}, {r.get('records') or 0:,} records. {r['integrity']}"))
+        for k in ("event_logs", "artifacts", "missing", "problems"):
+            if r.get(k):
+                print(plain(f"  {k.replace('_', ' ')}: {', '.join(r[k])}"))
+    if not rows:
+        sys.exit("There is no evidence on this case yet.")
+    if a.by:
+        decide(a.case, a.by, {"kind": "go_ahead", "depth": a.depth, "evidence": rows, "note": ""}, f"Go ahead, at {a.depth} depth.")
+    g = records.approved_text(a.case, "go_ahead")
+    print(f"\nGo-ahead: {g['by']}, {g['at'][:16]}, {g['depth']} depth." + (f" Changed since: {', '.join(new)}" if (new := records.new_since(g, rows)) else "") if g else f"\nNo go-ahead yet. To give it: case.py go-ahead {a.case} --by NAME")
+
+
 def briefing(a):
     known(a.case)
     records.ROOT = data_dir() / "findings"
     if a.file:
         if not a.by:
             sys.exit("Say who wrote it: --by NAME")
-        folder = records.ROOT / a.case
-        folder.mkdir(exist_ok=True)
-        with open(folder / "texts.jsonl", "a") as f:
-            f.write(json.dumps({"kind": "briefing", "text": Path(a.file).read_text().strip(), "by": a.by, "written_by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
-        if os.geteuid() == 0:                                       # the MCP server adds to these too
-            for p in (folder, folder / "texts.jsonl"):
-                os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
+        decide(a.case, a.by, {"kind": "briefing", "text": Path(a.file).read_text().strip()}, "The briefing changed. Read it in case_status before you go on.")
     b = records.approved_text(a.case, "briefing")
     print(plain(f"{b['text']}\n\nWritten by {b['written_by']}, approved by {b['by']}, {b['at'][:16]}") if b else "No briefing yet.")
 
@@ -345,6 +371,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("new"); p.add_argument("title"); p.add_argument("--by", required=True)
+    p.add_argument("--about", default="", help="anything else you know so far, in your own words")
     p.add_argument("--local-only", action="store_true", help="only your own Ollama models may work on it"); p.set_defaults(run=new)
     sub.add_parser("cases").set_defaults(run=lambda a: [print(f"{k}  {v['title']}{'  [local only]' if v['local_only'] else ''}") for k, v in load(data_dir() / "secrets/cases.json").items()])
     p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
@@ -355,6 +382,7 @@ def main() -> int:
     p = sub.add_parser("evidence"); p.add_argument("case"); p.add_argument("do", nargs="?", choices=("add", "verify")); p.add_argument("--by")
     p.add_argument("--acquired", action="append", default=[], metavar="FILE=HASH"); p.set_defaults(run=evidence)
     p = sub.add_parser("briefing"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--file"); p.set_defaults(run=briefing)
+    p = sub.add_parser("go-ahead"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--depth", choices=("standard", "comprehensive"), default="standard"); p.set_defaults(run=go_ahead)
     a = ap.parse_args()
     if getattr(a, "case", None) and not re.fullmatch(CASE, a.case):
         sys.exit("Case numbers look like ir-2026-0001")

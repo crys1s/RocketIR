@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
@@ -35,7 +36,7 @@ ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=F
 COMMON = ["@timestamp", "image", "host_reported", "source", "event_id", "channel", "record_id", "log_type", "line_no", "time_basis"]
 
 mcp = MCPServer(
-    "rocketir", version="0.3.0", middleware=[policy.audit], token_verifier=policy.Tokens(),
+    "rocketir", version="0.4.0", middleware=[policy.audit], token_verifier=policy.Tokens(),
     auth=AuthSettings(issuer_url=policy.RESOURCE.rsplit("/", 1)[0], resource_server_url=policy.RESOURCE,
                       required_scopes=["case"]),
     instructions=(
@@ -46,10 +47,32 @@ mcp = MCPServer(
         "Search for the other tools by name when you need them. Hunt: rare_values, programs_run, file_activity, user_activity, logons, "
         "process_executions, persistence_changes, hayabusa_alerts, timeline_around, search_events. Look closer: describe_data, get_record, get_run, "
         "export_dataset. New logs: try_log_format, load_log. Findings: record_finding, revise_finding, challenge_finding, review_finding, ask_to_log, "
-        "list_findings. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
+        "list_findings. Starting: start_case. Decisions: ask_approval, log_reasoning. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
 
 
-START_WITH = {"case_status", "run_query", "ask_investigator"}      # sent up front; the client fetches the rest when needed
+START_WITH = {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"}      # sent up front; the client fetches the rest when needed
+
+
+AFTER_GO_AHEAD = {"describe_data", "hayabusa_alerts", "logons", "process_executions", "persistence_changes", "programs_run", "file_activity", "user_activity",
+                  "search_events", "timeline_around", "get_record", "run_query", "rare_values", "export_dataset", "try_log_format", "load_log"}
+NO_GO_AHEAD = "Nothing was searched. Analysis starts after your investigator has seen the evidence list and said go. Call start_case."
+
+
+class Broke(Exception):
+    """A tool failed for a reason the agent can't fix by asking differently."""
+
+
+def exact(e: Exception) -> str:
+    return str(e) if isinstance(e, Broke) else re.sub(r"//[^/@\s]+@", "//", f"{type(e).__name__}: {e}")[:600]
+
+
+def whole(r: dict) -> None:
+    if failed := r.get("_shards", {}).get("failed"):
+        raise Broke(f"OpenSearch lost {failed} part(s) of the index: {json.dumps(r['_shards'].get('failures', 'no detail given'), default=str)[:300]}")
+
+
+LOG_EVERY = 15                       # searches without a reasoning entry before a reminder
+searches_since: dict[tuple, int] = {}
 
 
 def tool(hints, description=None):
@@ -57,10 +80,31 @@ def tool(hints, description=None):
     def wrap(fn):
         @functools.wraps(fn)
         def run(*a, **k):
+            search = fn.__name__ in AFTER_GO_AHEAD
+            say = lambda status, note: Answer(status=status, notes=[note]) if fn.__annotations__["return"] == "Answer" else {"status": status, "note": note}
+            if search and not records.approved_text(caller()[0], "go_ahead"):
+                return say("not_ready", NO_GO_AHEAD)
+            if search and (why := board.paused(*caller())):
+                return say("paused", f"Nothing was searched. You are paused. {why} Tell them in chat and stop; they answer in rir-ok. Don't work around it with the shell or another tool.")
             try:
                 result = fn(*a, **k)
             except Refused as e:
                 return {"status": "refused", "note": str(e)}
+            except Exception as e:                                    # Broke, or anything nobody expected
+                e = exact(e)
+                q = board.fault(fn.__name__, e, policy.current_call.get())
+                return say("search_failed", f"{fn.__name__} failed. Exact error: {e}. Nothing can be concluded from this. STOP: report this error word for word to your investigator ({q['id']}). "
+                                            "Searching is paused until they say it is fixed. Don't retry, repair or work around it.")
+            if search:
+                n = searches_since[caller()] = searches_since.get(caller(), 0) + 1
+                extra = [f"{n} searches since your last reasoning entry. Call log_reasoning: what you're testing, why, and what speaks against it."] if n >= LOG_EVERY else []
+                if isinstance(result, Answer):
+                    result.audit_id = policy.current_call.get()
+                    result.notes += extra
+                elif isinstance(result, dict):
+                    result["audit_id"] = policy.current_call.get()
+                    if extra:
+                        result["reminder"] = extra[0]
             if fn.__name__ != "read_messages" and (n := board.unread(*caller())):
                 if isinstance(result, Answer):
                     result.notes.append(f"{n} unread team message(s). Call read_messages.")
@@ -72,7 +116,8 @@ def tool(hints, description=None):
 
 
 class Answer(BaseModel):
-    status: Literal["ok", "no_results", "not_collected", "not_ready", "search_failed"]
+    status: Literal["ok", "no_results", "not_collected", "not_ready", "search_failed", "paused"]
+    audit_id: str | None = Field(None, description="Cite this id to show what you searched")
     total: int = Field(0, description="All matches, not just the rows shown")
     rows: list[dict] = []
     notes: list[str] = []
@@ -102,6 +147,15 @@ def literal(text: str) -> str:
     return text.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
 
 
+DRIVE = re.compile(r"^(?:\\\\\?\\|\\\?\?\\)?[a-z]:(?=\\)", re.I)
+ANY_DRIVE = "Searched on every drive, because file system, prefetch and BAM records don't store the drive letter."
+
+
+def in_path(field: str, text: str) -> dict:
+    """The file system says \\Windows\\x, BAM says \\Device\\HarddiskVolume3\\Windows\\x, events say C:\\Windows\\x. Match all three."""
+    return contains(field, DRIVE.sub("", text))
+
+
 def contains(field: str, text: str) -> dict:
     return {"wildcard": {field: {"value": f"*{literal(text)}*", "case_insensitive": True}}}
 
@@ -124,6 +178,10 @@ def tidy(hit: dict, fields: list[str]) -> dict:
         if v in (None, "", {}, []):
             continue
         if isinstance(v, dict):
+            if k == "attrs":                                                   # leave out what the row already says
+                said = {str(x) for x in row.values()} | {json.dumps([row.get("file_path")], ensure_ascii=False)}
+                if not (v := {a: b for a, b in v.items() if str(b) not in said}):
+                    continue
             v = json.dumps(v, ensure_ascii=False)
         if isinstance(v, str) and len(v) > MAX_TEXT:
             v, cut = v[:MAX_TEXT], cut + [k]
@@ -141,12 +199,13 @@ def ask(filters: list[dict], fields: list[str], image=None, start=None, end=None
             "query": build(filters, image, start, end), "size": limit, "track_total_hits": True,
             "sort": [{"@timestamp": {"order": "desc" if newest else "asc", "missing": "_last"}}],
             "_source": COMMON + fields, "timeout": "20s"})
-        if r.get("timed_out") or r.get("_shards", {}).get("failed"):
-            return Answer(status="search_failed", notes=["OpenSearch returned only part of the results. Try again or narrow it."])
+        whole(r)
+        if r.get("timed_out"):
+            return Answer(status="search_failed", notes=["OpenSearch ran out of time and returned only part of the results. Try again or narrow it."])
     except NotReady as e:
         return Answer(status=e.status, notes=[e.note])
     except Exception as e:
-        return Answer(status="search_failed", notes=[f"{type(e).__name__}. Nothing can be concluded from this."])
+        raise Broke(exact(e))
     rows, total = [tidy(h, COMMON + fields) for h in r["hits"]["hits"]], r["hits"]["total"]["value"]
     if total > len(rows):
         notes = [f"Showing {len(rows)} of {total}. Narrow it, or use export_dataset."] + notes
@@ -155,25 +214,43 @@ def ask(filters: list[dict], fields: list[str], image=None, start=None, end=None
 
 # ── orient ───────────────────────────────────────────────────────────────────
 
+def about(case: str) -> str:
+    """What the person who opened the case typed, usually a casual account of the incident."""
+    c = policy.custody(case, "case.json")
+    return "\n".join(filter(None, (c.get("title"), c.get("about")))) or "None was given."
+
+
+def evidence_rows(case: str) -> list[dict]:
+    try:
+        m = manifest()
+    except NotReady:
+        m = {}
+    return records.evidence_list(m, policy.other_logs(case), policy.custody(case, "evidence.json"))
+
+
 @tool(READ)
 def case_status() -> dict:
     """Which hosts are ready to search, what each one holds, and what is missing. Call this first."""
     case, me = caller()
-    team = {"case": case, "you": me, "teammates": policy.teammates(),
+    go = records.approved_text(case, "go_ahead")
+    team = {"case": case, "paused": board.paused(case, me) or "no", "description": about(case), "you": me, "teammates": policy.teammates(),
             "open_leads": sum(x["state"] == "open" for x in board.leads(case)),
             "briefing": brief["text"] if (brief := records.approved_text(case, "briefing")) else
-            "NONE. Ask your investigator what triggered this, what they suspect, what to answer, and what is out of scope. Then save it with draft_text."}
+            "NONE YET. The description above may be all there is. Ask your investigator what triggered this, what they suspect and what to answer, then call start_case.",
+            "go_ahead": {k: go[k] for k in ("depth", "note", "by", "at")} if go else "NOT GIVEN. Nothing can be searched yet. Call start_case."}
     try:
         m = manifest()
     except NotReady as e:
         return {**team, "status": e.status, "note": e.note}
+    if go and (new := records.new_since(go, evidence_rows(case))):
+        team["evidence_changed_since_go_ahead"] = {"what": new, "do": "Tell your investigator, and call start_case again to show them the new list. You can keep working on the rest."}
     hosts = {}
     for label, h in m["hosts"].items():
         p = h.get("plaso", {})
         hosts[label] = {
             "status": h["status"], "evidence": h.get("evidence", "not checked: loaded by an older version"), "searchable": h["status"] in policy.USABLE,
             "computer_names": list(h.get("reported_names", {}))[:10],
-            "records_by_type": p.get("families", {}), "event_logs": p.get("channels", {}),
+            "records_by_type": {k: v for k, v in p.get("families", {}).items() if v}, "event_logs": p.get("channels", {}),
             "artifacts": artifacts.coverage(p["data_types"]) if "data_types" in p else "unknown: loaded by an older version",
             "clock": {k: v for k, v in h.get("clock", {}).items() if v},
             "hayabusa": h.get("hayabusa", {}).get("levels") or h.get("hayabusa", {}).get("status", "not_provided"),
@@ -182,6 +259,7 @@ def case_status() -> dict:
     return {**team, "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
             "evidence_integrity": policy.integrity(case), "other_logs": {k: v for k, v in others.items() if v["status"] != "not_loaded"},
             "files_nobody_has_read": dict([(k, {"bytes": v["bytes"]}) for k, v in others.items() if v["status"] == "not_loaded"][:100]),
+            "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
             "your_unanswered_questions": [{k: q[k] for k in ("id", "question")} for q in board.questions(case) if q["agent"] == me and not q["answer"]],
             "reminder": "A count of 0 means none were seen. It does not prove none existed."}
 
@@ -201,7 +279,7 @@ def describe_data(data_type: Annotated[str | None, Field(description="e.g. windo
         except NotReady as e:
             return Answer(status=e.status, notes=[e.note])
         except Exception as e:
-            return Answer(status="search_failed", notes=[type(e).__name__])
+            raise Broke(exact(e))
     f = [{"term": {k: v}} for k, v in (("data_type", data_type), ("event_id", event_id)) if v is not None]
     return ask(f, ALL_FIELDS, image, limit=3)
 
@@ -267,6 +345,19 @@ def persistence_changes(image: Image = None, start: Start = None, end: End = Non
     return ask(f, ["service_name", "proc_cmd", "key_path", "user", "win", "message"], image, start, end, limit)
 
 
+def merged(rows: list[dict]) -> list[dict]:
+    """One file often has several times that are the same moment. Show it once and keep every ref."""
+    out, first = [], {}
+    for r in rows:
+        key = tuple(json.dumps(r.get(k), default=str) for k in ("image", "data_type", "@timestamp", "file_path", "proc_cmd"))
+        if r.get("file_path") and key in first and r.get("time_desc") not in (first[key].get("time_desc"), *first[key].get("same_moment", {})):
+            first[key].setdefault("same_moment", {})[r["time_desc"]] = r["ref"]
+        else:
+            first[key] = r
+            out.append(r)
+    return out
+
+
 def artifact_search(table: dict, only, path_contains, name, user, image, start, end, limit) -> dict:
     try:
         m = manifest()
@@ -286,14 +377,17 @@ def artifact_search(table: dict, only, path_contains, name, user, image, start, 
         return {"status": "not_collected", "none_parsed": gaps, "note": "None of these artifacts were parsed. That is not evidence of no activity."}
     f = [{"term": {"source": "plaso"}}, {"terms": {"data_type": [t for types, _ in chosen.values() for t in types]}}]
     if path_contains:
-        f.append({"bool": {"minimum_should_match": 1, "should": [contains(k, path_contains) for k in ("proc_path", "file_path", "key_path", "proc_cmd")]}})
+        f.append({"bool": {"minimum_should_match": 1, "should": [in_path(k, path_contains) for k in ("proc_path", "file_path", "key_path", "proc_cmd")]}})
     if name:
         f.append({"bool": {"minimum_should_match": 1, "should": [{"term": {"proc_name": name.lower()}}, {"wildcard": {"file_path": {"value": f"*\\\\{literal(name)}", "case_insensitive": True}}},
                                                               {"term": {"file_path": name}}]}})
     if user:
         f.append({"term": {"user": user.lower()}})
     a = ask(f, ["data_type", "time_desc", "proc_name", "file_path", "proc_cmd", "user", "sha256", "attrs"], image, start, end, limit)
+    if path_contains and DRIVE.match(path_contains):
+        a.notes.insert(0, ANY_DRIVE)
     seen = {row.get("data_type") for row in a.rows}
+    a.rows = merged(a.rows)
     return {"status": a.status, "total": a.total, "rows": a.rows, "notes": a.notes,
             "what_these_prove": {n: why for n, (types, why) in chosen.items() if only or seen & set(types)}, "none_parsed": gaps}
 
@@ -332,9 +426,12 @@ def search_events(text: Annotated[str | None, Field(description="Words in the ev
                   command_contains: str | None = None, path_contains: str | None = None, user: str | None = None,
                   ip: str | None = None, start: Start = None, end: End = None, limit: Limit = 25) -> Answer:
     """Quick text search across everything collected. For anything more exact, write a run_query."""
-    return ask(filters(text, event_ids, data_type, command_contains, path_contains, user, ip),
+    a = ask(filters(text, event_ids, data_type, command_contains, path_contains, user, ip),
                ["data_type", "time_desc", "proc_name", "proc_cmd", "file_path", "key_path", "user", "src_ip", "message"],
                image, start, end, limit)
+    if a.status in ("ok", "no_results"):
+        a.notes = no_network_log(image, ip or 3 in (event_ids or [])) + ([ANY_DRIVE] if path_contains and DRIVE.match(path_contains) else []) + a.notes
+    return a
 
 
 def filters(text, event_ids, data_type, command_contains, path_contains, user, ip) -> list[dict]:
@@ -349,7 +446,7 @@ def filters(text, event_ids, data_type, command_contains, path_contains, user, i
         f.append(contains("proc_cmd", command_contains))
     if path_contains:
         f.append({"bool": {"minimum_should_match": 1, "should": [
-            contains(k, path_contains) for k in ("proc_path", "file_path", "key_path", "target_path", "source_path")]}})
+            in_path(k, path_contains) for k in ("proc_path", "file_path", "key_path", "target_path", "source_path")]}})
     if user:
         f.append({"term": {"user": user.lower()}})
     if ip:
@@ -381,7 +478,7 @@ def get_record(ref: str) -> dict:
     except NotReady as e:
         return {"status": e.status, "note": e.note}
     except Exception as e:
-        return {"status": "search_failed", "note": type(e).__name__}
+        raise Broke(exact(e))
     hits = r["hits"]["hits"]
     if not hits:
         return {"status": "no_results", "note": "No record with that ref in this case."}
@@ -402,6 +499,15 @@ def why_refused(e: RequestError) -> str:
         return str(e.info["error"]["root_cause"][0]["reason"])[:600]
     except (KeyError, IndexError, TypeError):
         return str(e.error)[:200]
+
+
+def no_network_log(image: str | None, asked) -> list[str]:
+    """Hosts that can't show outgoing connections. Silence there isn't evidence that nothing left."""
+    if not asked:
+        return []
+    blind = [k for k, h in manifest()["hosts"].items() if h["status"] in policy.USABLE and image in (None, k)
+             and not any("sysmon" in c.lower() for c in h.get("plaso", {}).get("channels", {}))]
+    return [f"No network connection log (Sysmon) for {', '.join(blind)}, so this can't show or rule out outgoing connections there. Logons still show source addresses."] if blind else []
 
 
 def uncollected(channels: set[str], image: str | None) -> list[str]:
@@ -449,14 +555,18 @@ def run_query(why: Annotated[str, Field(min_length=5, max_length=500, descriptio
     except RequestError as e:
         return {"status": "bad_query", "note": f"OpenSearch refused it: {why_refused(e)}"}
     except Exception as e:
-        return {"status": "search_failed", "note": f"{type(e).__name__}. Nothing can be concluded from this."}
-    if r.get("timed_out") or r.get("_shards", {}).get("failed"):
-        return {"status": "search_failed", "note": "OpenSearch returned only part of the results. Narrow it by time, host or event_id."}
+        raise Broke(exact(e))
+    whole(r)
+    if r.get("timed_out"):
+        return {"status": "search_failed", "note": "OpenSearch ran out of time and returned only part of the results. Narrow it by time, host or event_id."}
     total = r["hits"]["total"]["value"]
     rows = [tidy(h, list(dict.fromkeys(show))) for h in r["hits"]["hits"]]
     if rows and (empty := [f for f in fields or [] if not any(f in row for row in rows)]):
         notes.append(f"Empty in every row shown: {', '.join(empty)}")
-    notes = uncollected(c.channels, image) + notes
+    asked = json.dumps(query)
+    notes = no_network_log(image, re.search(r'"(dst_ip|dst_port|win\.Destination\w+)"|"event_id": (\{"value": )?\[?3\b', asked)) + uncollected(c.channels, image) + notes
+    if '"file_path"' in asked and re.search(r"[a-zA-Z]:\\\\", asked):
+        notes.insert(0, "Your path has a drive letter. File system, prefetch and BAM records don't store one, so this missed them. Search again without it.")
     if limit and total > len(rows):
         notes.insert(0, f"Showing {len(rows)} of {total}. Add aggs, narrow it, or pass the same query to export_dataset.")
     if not total:
@@ -501,8 +611,9 @@ def rare_values(field: Annotated[GROUPS, Field(description="*_group fields have 
             "values": {"terms": {"field": field, "size": 1000, "order": [{"hosts": "asc"}, {"_count": "asc"}]}, "aggs": {
                 "hosts": {"cardinality": {"field": "image_id"}}, "first": {"min": {"field": "@timestamp"}}, "last": {"max": {"field": "@timestamp"}},
                 "example": {"top_hits": {"size": 1, "_source": ["image", "proc_path", "proc_cmd", "file_path", "service_name", "user"]}}}}}})
-        if r.get("timed_out") or r.get("_shards", {}).get("failed"):
-            return {"status": "search_failed", "note": "OpenSearch returned only part of the results. Narrow it with query."}
+        whole(r)
+        if r.get("timed_out"):
+            return {"status": "search_failed", "note": "OpenSearch ran out of time and returned only part of the results. Narrow it with query."}
         found = [b for b in r["aggregations"]["values"]["buckets"] if b["hosts"]["value"] <= max_hosts]
         normal = set()
         if base and found:
@@ -514,7 +625,7 @@ def rare_values(field: Annotated[GROUPS, Field(description="*_group fields have 
     except RequestError as e:
         return {"status": "bad_query", "note": f"OpenSearch refused it: {why_refused(e)}"}
     except Exception as e:
-        return {"status": "search_failed", "note": f"{type(e).__name__}. Nothing can be concluded from this."}
+        raise Broke(exact(e))
     odd = [x for x in found if x["key"] not in normal]
     if len(hosts) == 1:
         notes.insert(0, "Only one host is loaded, so 'rare' just means few records. " + ("" if base else "A clean image named BASELINE-... would help."))
@@ -596,7 +707,7 @@ def try_log_format(file: Annotated[str, Field(description="As listed in case_sta
     request = {"id": f"X-{uuid.uuid4().hex[:8]}", "file": file, "files": files, "format": format.model_dump(exclude_none=True), "keep": keep}
     got = hand_to_loader("try", request, WAIT)
     if got is None:
-        return {"status": "search_failed", "note": "The loader didn't answer in time. Tell your investigator if this keeps happening."}
+        raise Broke(f"The log loader gave no answer to {request['id']} within {WAIT:g} seconds")
     if got["status"] == "fits":
         got["next"] = f"Check that the values are in the right fields and the times make sense. If anything about them is a guess, ask your investigator. Then call load_log with {request['id']}." + (
             " Then load_log puts it to your investigator, because " + ("only part would be loaded." if keep else f"it is over {ASK_ABOVE_MB:g} MB.") if keep or over_limit(got["whole_file"]) else "")
@@ -635,20 +746,102 @@ def load_log(format_id: str, why: Annotated[str, Field(min_length=20, max_length
 def ask_investigator(question: Annotated[str, Field(min_length=10, max_length=1000, description="One question, in plain words")],
                      why_unsure: Annotated[str, Field(min_length=10, max_length=1500, description="What you know, what you don't, and what depends on it")],
                      options: Annotated[list[str], Field(max_length=5, description="The choices you see")] = [],
-                     recommend: Annotated[str | None, Field(max_length=500, description="What you'd do, and why")] = None) -> dict:
+                     recommend: Annotated[str | None, Field(max_length=500, description="What you'd do, and why")] = None,
+                     failed_tool: Annotated[str | None, Field(max_length=100, description="Only when a tool outside this server broke, such as icat: its name. Put the exact error in why_unsure. Your searches pause until they answer")] = None) -> dict:
     """Leave a question your investigator can answer later, kept with the case. Use it when they aren't at the terminal, or when
     the answer should be on record. If they are there, ask in chat too. Then stop work that depends on the answer."""
+    if failed_tool:
+        q = board.fault(failed_tool, why_unsure, None)
+        return {"status": "paused", "question_id": q["id"], "next": "Report the exact error in chat, then stop."}
     q = board.ask_person({"question": question, "reason": why_unsure, "options": options, "recommend": recommend})
     return {"status": "waiting", "question_id": q["id"], "next": "Ask it in chat as well. Don't act on your own guess; the answer arrives through read_messages."}
 
 
+Big = Literal["root_cause", "attribution", "ruled_out", "data_theft", "contained"]
+BIG_WORDS = {"root_cause": r"root cause|patient zero|initial access|point of entry", "attribution": r"attribut|threat actor|\bapt ?\d+|nation.state|insider",
+             "ruled_out": r"ruled? out|no evidence of|not compromised|\bis clean|was clean", "data_theft": r"exfiltrat|data (was |were )?(theft|stolen|taken)|stole", "contained": r"\bcontained\b|eradicated|no longer active"}
+
+
 @tool(ADD)
-def draft_text(kind: Annotated[Literal["briefing", "summary"], Field(description="briefing: what your investigator told you about the case. summary: the report's opening, from logged findings only")],
+def ask_approval(decision: Annotated[Literal["change_direction", "follow_indicator", "widen_scope", "settle_timeline", "root_cause", "attribution", "ruled_out", "data_theft", "contained"], Field(description=(
+                     "change_direction: drop this line of work for another. follow_indicator: chase an indicator to other hosts or periods. widen_scope: go beyond the hosts, times or question given. "
+                     "settle_timeline: rely on the order of events. root_cause, attribution (who did it), ruled_out, data_theft (it did or didn't happen), contained: conclusions, which need finding"))],
+                 proposal: Annotated[str, Field(min_length=15, max_length=1500, description="What you want to do or conclude. Group related indicators or hosts in one request")],
+                 evidence_for: Annotated[str, Field(min_length=15, max_length=2000)],
+                 evidence_against: Annotated[str, Field(min_length=15, max_length=2000, description="What speaks against it, and what you searched to find that")],
+                 other_options: Annotated[list[Annotated[str, Field(max_length=300)]], Field(max_length=5)] = [],
+                 refs: Annotated[list[str], Field(max_length=30)] = [],
+                 finding: Annotated[str | None, Field(description="The draft holding this conclusion")] = None) -> dict:
+    """Stop and get your investigator's yes before any of these decisions. Your searches pause until they answer. Have the finding-skeptic
+    challenge a conclusion first. A high-confidence conclusion can go straight to ask_to_log instead, which asks the same person."""
+    case, me = caller()
+    version = None
+    if decision in Big.__args__:
+        if not finding:
+            raise Refused(f"A {decision} conclusion needs its proof. Record it as a finding with big_conclusions, then pass its id here.")
+        f = board.undecided(case, finding)
+        if f["agent"] != me or decision not in f.get("big_conclusions", []):
+            raise Refused(f"{finding} must be your own finding, with {decision} in its big_conclusions.")
+        version = f["version"]
+    seen = check_refs(refs)
+    if why := board.paused(case, me):
+        raise Refused(f"One stop at a time. {why}")
+    q = board.ask_person({"question": proposal, "reason": evidence_for, "options": other_options,
+                          "approval": {"kind": decision, "against": evidence_against, "records": seen, "finding": finding, "version": version}})
+    board.keep_reasoning(case, me, f"Asked for approval, {decision}: {proposal}", evidence_for=evidence_for, evidence_against=evidence_against, other_options=other_options, records=refs, finding=finding, question=q["id"])
+    searches_since[(case, me)] = 0
+    return {"status": "waiting", "question_id": q["id"], "next": "Show them the proposal and both sides in chat, then stop. They answer in rir-ok, and it arrives through read_messages. No answer is not a yes."}
+
+
+@tool(ADD)
+def log_reasoning(decision: Annotated[str, Field(min_length=10, max_length=500, description="What you decided: what to test next, which reading you prefer, a theory you drop")],
+                  why: Annotated[str, Field(min_length=10, max_length=2000)],
+                  evidence_against: Annotated[str, Field(min_length=10, max_length=2000, description="What speaks against it, or what you'll search next to prove it wrong")],
+                  alternatives: Annotated[list[Annotated[str, Field(max_length=300)]], Field(max_length=5, description="Other explanations or steps, and why not those")] = [],
+                  refs: Annotated[list[str], Field(max_length=30, description="Record refs or audit ids it rests on")] = []) -> dict:
+    """Write one decision to forensic_reasoning.md. Use it at every decision: choosing the next step, forming, changing or dropping a theory,
+    preferring one reading over another. Findings, approvals, leads and tool failures are written there for you. It can't be edited later,
+    and it is what survives when a long session is shortened."""
+    case, me = caller()
+    board.keep_reasoning(case, me, decision, why=why, evidence_against=evidence_against, alternatives=alternatives, rests_on=refs)
+    searches_since[(case, me)] = 0
+    return {"status": "saved", "file": "/exports/forensic_reasoning.md"}
+
+
+Told = Annotated[str | None, Field(max_length=2000)]
+
+
+@tool(ADD)
+def start_case(triggered_by: Told = None, suspected: Told = None,
+               questions: Annotated[list[Annotated[str, Field(min_length=5, max_length=300)]], Field(max_length=15, description="What they want answered, one each")] = [],
+               time_window: Told = None, in_scope: Told = None, known_normal: Annotated[str | None, Field(max_length=2000, description="Admin tools, scanners, jump hosts, maintenance")] = None,
+               out_of_scope: Told = None,
+               depth: Annotated[Literal["standard", "comprehensive"], Field(description="standard: answer the questions. comprehensive: also account for every host and artifact")] = "standard") -> dict:
+    """Save what your investigator told you, and ask for their go-ahead on the full evidence list. Nothing can be searched before it.
+    Ask them first: what triggered this, what they suspect, what they want answered. Only put in what they or the case description said;
+    leave out what they don't know. Call it again if the case or the evidence changes. Everything you pass replaces the old briefing;
+    pass no answers to keep it."""
+    case, _ = caller()
+    rows = evidence_rows(case)
+    if not rows:
+        raise Refused("There is no evidence on this case yet. Tell your investigator.")
+    if any((q.get("start") or q.get("draft")) and not q["answer"] for q in board.questions(case)):
+        raise Refused("A start or a text is already waiting for an answer. Your investigator runs rir-ok.")
+    answers = {k: v for k, v in {"What triggered this": triggered_by, "What we suspect": suspected, "Questions to answer": [q.strip() for q in questions],
+                                 "Time window": time_window, "In scope": in_scope, "Known and normal": known_normal, "Out of scope": out_of_scope}.items() if v}
+    text = "\n\n".join(f"{k}:\n" + ("\n".join(f"{n}. {q}" for n, q in enumerate(v, 1)) if isinstance(v, list) else v) for k, v in answers.items())
+    q = board.ask_person({"question": f"Start this case, at {depth} depth, with this evidence?", "reason": "Nothing is searched until you say yes",
+                          "start": {"answers": answers, "text": text, "depth": depth, "evidence": rows}})
+    return {"status": "waiting", "question_id": q["id"], "evidence": [{k: v for k, v in r.items() if v and k != "id"} for r in rows],
+            "next": "Show this list to your investigator in chat, in full, with what is missing and not loaded. Then stop. They say go in rir-ok, and the answer arrives through read_messages."}
+
+
+@tool(ADD)
+def draft_text(kind: Annotated[Literal["summary"], Field(description="The report's opening, from logged findings only")],
                text: Annotated[str, Field(min_length=40, max_length=6000)]) -> dict:
-    """Write the case briefing or the report's summary for your investigator to approve. A briefing holds what triggered the case,
-    what is suspected, the questions to answer, the time window, hosts and accounts in scope, and what is out of scope. Only put in
-    what they said. A summary uses plain words for a manager: what happened, impact, how sure we are, and what is unknown."""
-    if kind == "summary" and not any(f["state"] == "LOGGED" for f in records.findings(caller()[0])):
+    """Write the report's summary for your investigator to approve, in plain words for a manager: what happened, impact, how sure we
+    are, and what is unknown."""
+    if not any(f["state"] == "LOGGED" for f in records.findings(caller()[0])):
         raise Refused("There are no logged findings to summarize yet.")
     q = board.ask_person({"question": f"Use this as the case's {kind}?", "reason": "It is saved only if you approve it", "draft": {"kind": kind, "text": text}})
     return {"status": "waiting", "question_id": q["id"], "tell_the_investigator": f"The {kind} is ready to check. Run rir-ok in your own terminal."}
@@ -703,7 +896,7 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
                     fields[k] = fields.get(k, 0) + 1
         if rows != expected:
             part.unlink()
-            return {"status": "search_failed", "notes": [f"Expected {expected} rows but got {rows}. Export discarded."]}
+            raise Broke(f"Expected {expected} rows but got {rows}. Export discarded.")
         os.chmod(part, 0o444)
         part.rename(folder / name)
     except NotReady as e:
@@ -713,7 +906,7 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
         return {"status": "bad_query", "notes": [f"OpenSearch refused it: {why_refused(e)}"]}
     except Exception as e:
         part.unlink(missing_ok=True)
-        return {"status": "search_failed", "notes": [type(e).__name__]}
+        raise Broke(exact(e))
     with open(folder / "datasets.jsonl", "a") as log:
         log.write(json.dumps({"at": now(), "agent": me, "file": name, "why": why, "rows": rows,
                               "sha256": digest.hexdigest(), "query": q}) + "\n")
@@ -730,13 +923,26 @@ class FileRef(BaseModel):
 
 
 Title = Annotated[str, Field(min_length=5, max_length=200)]
-Saw = Annotated[str, Field(min_length=10, max_length=4000, description="What the evidence shows")]
+Basis = Literal["recorded", "indicated", "inferred"]
+
+
+class Claim(BaseModel):
+    text: Annotated[str, Field(min_length=10, max_length=1000, description="One fact, in one sentence")]
+    basis: Annotated[Basis, Field(description="recorded: a record says exactly this. indicated: a record shows something close, and how that artifact behaves closes the gap. inferred: no record says it; you reasoned it from other facts")]
+    refs: Annotated[list[str], Field(max_length=50, description="Records behind it. Needed for recorded and indicated")] = []
+    gap: Annotated[str | None, Field(max_length=1000, description="indicated: what the record doesn't say. inferred: the steps of the reasoning")] = None
+
+
+Claims = Annotated[list[Claim], Field(min_length=1, max_length=20, description="What the evidence shows, one claim at a time")]
+Disproof = Annotated[str, Field(min_length=20, max_length=2000, description="What you looked for that would prove this wrong, and what you found. Do this before looking for more support")]
+Searches = Annotated[list[str], Field(max_length=20, description="audit_id of each search in tried_to_disprove, including those that found nothing. Needed for medium and high")]
+BigOnes = Annotated[list[Big], Field(description="Every big conclusion in this finding, or an empty list: root_cause, attribution (who), ruled_out (includes 'clean'), data_theft (did or didn't happen), contained")]
 Means = Annotated[str, Field(min_length=10, max_length=4000, description="What you think it means, and other explanations")]
 Confidence = Annotated[Literal["low", "medium", "high"], Field(description=(
     "high: the records show it directly, independent artifacts agree, and nothing you found contradicts it. "
     "medium: credible, but indirect or from one artifact, or another reading is still open. low: rests on assumptions or an unreliable artifact."))]
 WhyConfidence = Annotated[str, Field(min_length=20, max_length=1500, description="What shows it directly, what else agrees, and what you checked that could contradict it")]
-Refs = Annotated[list[str], Field(max_length=100, description="Record refs. Each must exist in this case.")]
+Refs = Annotated[list[str], Field(max_length=100, description="Record refs. Each must exist in this case and have been shown to an agent.")]
 Files = Annotated[list[FileRef], Field(max_length=100, description="Files extracted from an image")]
 Runs = Annotated[list[str], Field(max_length=20, description="Run ids from rir-run, for every script this rests on")]
 
@@ -800,8 +1006,9 @@ def check_indicators(iocs: list[Indicator], texts: dict) -> list[dict]:
     return out
 
 
-def check_refs(refs: list[str], texts: dict | None = None) -> list[dict]:
-    """Image, time and hash of each cited record. Refuses if any isn't in this case."""
+def check_refs(refs: list[str], texts: dict | None = None, keep_for: str | None = None, runs: list[str] = ()) -> list[dict]:
+    """Image, time, hash and audit id of each cited record. Refuses if any isn't in this case, or no agent was ever shown it.
+    With keep_for, the untouched original of each is stored with the case."""
     refs = list(dict.fromkeys(refs))
     if not refs:
         return []
@@ -811,25 +1018,66 @@ def check_refs(refs: list[str], texts: dict | None = None) -> list[dict]:
     except NotReady as e:
         raise Refused(f"Can't check the refs: {e.note} Nothing was saved.")
     except Exception as e:
-        raise Refused(f"Can't check the refs: {type(e).__name__}. Nothing was saved.")
+        raise Broke(f"Can't check the refs, so nothing was saved. {exact(e)}")
     found = {h["_id"]: h["_source"] for h in hits}
     if texts is not None:
         texts.update({k: json.dumps(v, ensure_ascii=False).lower() for k, v in found.items()})
     if missing := [r for r in refs if r not in found]:
         raise Refused(f"Not in this case: {', '.join(missing[:10])}")
+    case = caller()[0]
+    audit = policy.shown_in(case, set(refs), AFTER_GO_AHEAD)
+    for x in runs:                                                   # or a saved script printed it
+        printed = board.get_run(case, x).get("stdout") or ""
+        audit.update({r: x for r in refs if r not in audit and r in printed})
+    if unseen := [r for r in refs if r not in audit]:
+        raise Refused(f"No logged search ever showed you {', '.join(unseen[:5])}. Open it with get_record, or cite the run that printed it, then try again.")
+    if keep_for:
+        folder = records.ROOT / case / "originals"
+        folder.mkdir(parents=True, exist_ok=True)
+        for r in refs:
+            (folder / f"{r}.json").write_text(json.dumps({"ref": r, "audit_id": audit[r], "sha256": hashlib.sha256(found[r]["raw"].encode()).hexdigest(), "raw": found[r]["raw"]}, ensure_ascii=False))
     logs = manifest()["logs"]
-    return [{"ref": r, "image": found[r]["image"], "at": found[r].get("@timestamp"), "kind": kind_of(found[r]),
+    return [{"ref": r, "audit_id": audit[r], "image": found[r]["image"], "at": found[r].get("@timestamp"), "kind": kind_of(found[r]),
              "host": found[r].get("host_reported"), "user": found[r].get("user"),
              "sha256": hashlib.sha256(found[r]["raw"].encode()).hexdigest(),
              **({"format_read_by": logs.get(found[r]["image"], {}).get("format_by", "an agent"), "line": found[r].get("line_no"),
                  "time_basis": found[r].get("time_basis", "no time")} if found[r].get("source") == "other" else {})} for r in refs]
 
 
-def save_finding(finding_id, version, title, observation, interpretation, confidence, why_this_confidence, unsure_about, refs, files, runs, timeline, iocs, mitre) -> dict:
+def check_searches(case: str, ids: list[str]) -> list[dict]:
+    """The logged searches an agent says it ran. Refuses any that isn't a search on this case, or that didn't run."""
+    if not ids:
+        return []
+    asked, out = {x["call"]: x for x in policy.log_lines(case) if x.get("event") == "asked"}, []
+    for i in dict.fromkeys(ids):
+        x, body = asked.get(i), policy.answer(case, i)
+        if x is None or body is None or x["tool"] not in AFTER_GO_AHEAD:
+            raise Refused(f"{i!r} isn't the audit_id of a search on this case. Copy it from the answer.")
+        said = body.get("structuredContent") or json.loads(body["content"][0]["text"])
+        said = said.get("result", said)
+        if said.get("status") not in ("ok", "no_results"):
+            raise Refused(f"Search {i} came back {said.get('status')}, so it shows nothing either way.")
+        out.append({"audit_id": i, "tool": x["tool"], "args": x["args"], "agent": x["agent"], "status": said["status"], "matched": said.get("total", len(said.get("values", [])))})
+    return out
+
+
+def save_finding(finding_id, version, title, claims, interpretation, confidence, why_this_confidence, unsure_about, tried_to_disprove, searches, big_conclusions, files, runs, timeline, iocs, mitre) -> dict:
     case, me = caller()
-    refs = [*refs, *(m.ref for m in timeline), *(i.ref for i in iocs)]
-    if not refs and not files:
-        raise Refused("A finding needs at least one record ref or extracted file.")
+    refs = [*(r for c in claims for r in c.refs), *(m.ref for m in timeline), *(i.ref for i in iocs)]
+    if not refs and not files and not (searches and set(big_conclusions) & {"ruled_out", "contained", "data_theft"}):
+        raise Refused("A finding needs at least one record ref or extracted file. Only a conclusion that something didn't happen may rest on searches alone.")
+    for c in claims:
+        if c.basis != "inferred" and not c.refs and not files:
+            raise Refused(f"'{c.text[:80]}' is marked {c.basis} but cites no record. Cite one, or mark it inferred.")
+        if c.basis != "recorded" and len(c.gap or "") < 10:
+            raise Refused(f"'{c.text[:80]}' is marked {c.basis}. Say in gap " + ("what the record doesn't say." if c.basis == "indicated" else "how you reasoned it."))
+    if confidence == "high" and not any(c.basis == "recorded" for c in claims):
+        raise Refused("High confidence needs at least one claim that a record states directly.")
+    if confidence != "low" and not searches:
+        raise Refused(f"{confidence.capitalize()} confidence needs at least one search that could have proved this wrong. Run it, then cite its audit_id in searches.")
+    tested = check_searches(case, searches)
+    text = " ".join([title, interpretation, *(c.text for c in claims)]).lower()
+    unmarked = [k for k, words in BIG_WORDS.items() if k not in big_conclusions and re.search(words, text)]
     if files:
         try:
             hosts = {**manifest()["hosts"], **policy.other_logs(case)}
@@ -840,42 +1088,59 @@ def save_finding(finding_id, version, title, observation, interpretation, confid
     for x in runs:
         board.get_run(case, x)
     texts: dict = {}
-    cited = check_refs(refs, texts)
+    cited = check_refs(refs, texts, case, runs)
     times = {c["ref"]: c for c in cited}
     if bare := [m.ref for m in timeline if not times[m.ref]["at"]]:
         raise Refused(f"No time in record {bare[0]}, so it can't go on the timeline.")
-    return {"id": finding_id, "version": version, "at": now(), "case": case, "agent": me,
-            "call": policy.current_call.get(), "title": title, "observation": observation,
+    brief = records.approved_text(case, "briefing")
+    return {"id": finding_id, "version": version, "briefing_at": brief["at"] if brief else None, "at": now(), "case": case, "agent": me,
+            "call": policy.current_call.get(), "title": title, "claims": [c.model_dump() for c in claims], "observation": "\n".join(f"{c.text} [{c.basis}]" for c in claims),
+            "big_conclusions": list(dict.fromkeys(big_conclusions)), "maybe_big": unmarked, "tried_to_disprove": tried_to_disprove, "searches": tested,
             "interpretation": interpretation, "confidence": confidence, "why_this_confidence": why_this_confidence, "unsure_about": unsure_about, "records": cited,
             "files_not_verified_by_server": [f.model_dump() for f in files], "runs": list(dict.fromkeys(runs)),
             "timeline": [{"at": times[m.ref]["at"], "image": times[m.ref]["image"], **m.model_dump()} for m in timeline],
             "iocs": check_indicators(iocs, texts), "mitre": list(dict.fromkeys(mitre))}
 
 
+def saved(f: dict) -> dict:
+    """Write the reasoning down, and say what has to happen next."""
+    board.keep_reasoning(f["case"], f["agent"], f"{'Recorded' if f['version'] == 1 else 'Revised'} {f['id']}, version {f['version']}: {f['title']}", claims=[f"{c['text']} [{c['basis']}]" for c in f["claims"]],
+                 means=f["interpretation"], confidence=f"{f['confidence']}. {f['why_this_confidence']}", tried_to_disprove=f["tried_to_disprove"], searches=[x["audit_id"] for x in f["searches"]],
+                 not_sure_about=f["unsure_about"], big_conclusions=f["big_conclusions"])
+    searches_since[(f["case"], f["agent"])] = 0
+    high, big = f["confidence"] == "high", ", ".join(f["big_conclusions"])
+    after = "If it stands and is confirmed, call ask_to_log." if high else f"Then call ask_approval with finding {f['id']}." if big else ""
+    out = {"status": "saved", "id": f["id"], "version": f["version"], "state": "DRAFT",
+           "next": (f"This is a big conclusion ({big}). Don't state it as settled or build on it until your investigator agrees. " if big else "")
+           + (f"Have the finding-skeptic agent challenge it. {after}" if high or big else "Keep looking, or leave it as a draft.")}
+    if f["maybe_big"]:
+        out["check"] = f"The wording sounds like {', '.join(f['maybe_big'])}. If it is, revise it with that in big_conclusions. Your investigator sees this note too."
+    return out
+
+
 @tool(ADD)
-def record_finding(title: Title, observation: Saw, interpretation: Means, confidence: Confidence, why_this_confidence: WhyConfidence,
-                   unsure_about: Unsure, refs: Refs = [], files: Files = [], runs: Runs = [], timeline: Moments = [], iocs: Indicators = [], mitre: Techniques = []) -> dict:
+def record_finding(title: Title, claims: Claims, interpretation: Means, confidence: Confidence, why_this_confidence: WhyConfidence,
+                   unsure_about: Unsure, tried_to_disprove: Disproof, big_conclusions: BigOnes, searches: Searches = [], files: Files = [], runs: Runs = [], timeline: Moments = [], iocs: Indicators = [], mitre: Techniques = []) -> dict:
     """Save a draft finding for the team to see. It isn't in the case's findings until an investigator logs it."""
-    f = save_finding(f"F-{uuid.uuid4().hex[:8]}", 1, title, observation, interpretation, confidence, why_this_confidence, unsure_about, refs, files, runs, timeline, iocs, mitre)
+    f = save_finding(f"F-{uuid.uuid4().hex[:8]}", 1, title, claims, interpretation, confidence, why_this_confidence, unsure_about, tried_to_disprove, searches, big_conclusions, files, runs, timeline, iocs, mitre)
     with board.lock:
         board.add(f["case"], "findings", f)
-    return {"status": "saved", "id": f["id"], "state": "DRAFT",
-            "next": "Have the finding-skeptic agent challenge it. If it stands and is confirmed, call ask_to_log." if confidence == "high" else "Keep looking, or leave it as a draft."}
+    return saved(f)
 
 
 @tool(ADD)
-def revise_finding(id: str, title: Title, observation: Saw, interpretation: Means, confidence: Confidence, why_this_confidence: WhyConfidence,
-                   unsure_about: Unsure, refs: Refs = [], files: Files = [], runs: Runs = [], timeline: Moments = [], iocs: Indicators = [], mitre: Techniques = []) -> dict:
+def revise_finding(id: str, title: Title, claims: Claims, interpretation: Means, confidence: Confidence, why_this_confidence: WhyConfidence,
+                   unsure_about: Unsure, tried_to_disprove: Disproof, big_conclusions: BigOnes, searches: Searches = [], files: Files = [], runs: Runs = [], timeline: Moments = [], iocs: Indicators = [], mitre: Techniques = []) -> dict:
     """Replace your own draft with a corrected version. Old versions are kept, and earlier support no longer counts."""
     case, me = caller()
-    new = save_finding(id, 0, title, observation, interpretation, confidence, why_this_confidence, unsure_about, refs, files, runs, timeline, iocs, mitre)
+    new = save_finding(id, 0, title, claims, interpretation, confidence, why_this_confidence, unsure_about, tried_to_disprove, searches, big_conclusions, files, runs, timeline, iocs, mitre)
     with board.lock:
         old = board.undecided(case, id)
         if old["agent"] != me:
             raise Refused(f"This is {old['agent']}'s finding. Use review_finding.")
         new["version"] = old["version"] + 1
         board.add(case, "findings", new)
-    return {"status": "saved", "id": id, "version": new["version"], "state": "DRAFT"}
+    return saved(new)
 
 
 @tool(ADD)
@@ -936,6 +1201,7 @@ def list_findings(id: Annotated[str | None, Field(description="One finding, with
     return {"status": "ok", "findings": [{**{k: f[k] for k in ("id", "version", "agent", "title", "confidence", "observation", "state", "decided_by", "reason")},
              "refs": [r["ref"] for r in f["records"]][:10], "challenge": (f["challenge"] or {}).get("outcome", "none yet"),
              "iocs": [f"{i['kind']}: {i['value'][:120]}" for i in f.get("iocs", [])], "runs": f.get("runs", []),
+             "big_conclusions": f.get("big_conclusions", []), "approved_by_a_person": [a["kind"] for a in f["approvals"]],
              "reviews": [{k: r[k] for k in ("agent", "verdict", "reason", "refs", "on_old_version")} for r in f["reviews"]]}
             for f in records.findings(case)]}
 
@@ -1027,6 +1293,8 @@ async def decisions(request):
     case, who = e["case"], e["name"]
     if request.method == "GET":
         rows = [f for f in records.findings(case) if f["state"] in ("DRAFT", "ASKED")]
+        for f in rows:
+            f["originals"] = [records.original(case, r["ref"]) for r in f["records"][:10]]
         return JSONResponse({"case": case, "findings": rows, "questions": [q for q in board.questions(case) if not q["answer"]]})
     try:
         want = Decision.model_validate_json(await request.body())
@@ -1121,6 +1389,8 @@ async def texts(request):
     policy.log(e["case"], event="text", person=e["name"], machine=policy.client_ip.get(), kind=want.kind)
     with board.lock:
         board.add(e["case"], "texts", {**want.model_dump(), "by": e["name"], "written_by": e["name"], "at": now()})
+        if want.kind == "briefing":
+            board.announce(e["case"], e["name"], "The briefing changed. Read it in case_status before you go on.")
     return JSONResponse({"state": "saved"})
 
 

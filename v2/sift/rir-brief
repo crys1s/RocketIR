@@ -44,4 +44,4 @@ else:
         now = open(f.name).read()
 if now.strip() in (was.strip(), BLANK.strip(), ""): sys.exit("Nothing changed.")
 server({"kind": "briefing", "text": now.strip()})
-print("Saved. Agents see it at their next case_status.")
+print("Saved. Agents are told at their next tool call.")

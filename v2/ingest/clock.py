@@ -90,5 +90,15 @@ def between(hosts: dict[str, list]) -> dict:
             last["matches"] += len(ds)
         else:
             found.append({"host": b, "compared_with": a, "from": day, "to": day, "ahead_seconds": seconds, "matches": len(ds)})
+    # A workstation may have one domain logon a day. If no day was enough, try all days together.
+    paired, days = {(f["host"], f["compared_with"]) for f in found}, collections.defaultdict(list)
+    for (b, a, day), ds in gaps.items():
+        if (b, a) not in paired:
+            days[(b, a)] += [(d, day) for d in ds]
+    for (b, a), ds in sorted(days.items()):
+        ds.sort()
+        if best := next((ds[i:i + NEEDED] for i in range(len(ds) - NEEDED + 1) if ds[i + NEEDED - 1][0] - ds[i][0] <= SPREAD), None):
+            used = sorted(day for _, day in best)
+            found.append({"host": b, "compared_with": a, "from": used[0], "to": used[-1], "ahead_seconds": round(best[0][0] / SECOND), "matches": len(ds)})
     known = {x for f in found for x in (f["host"], f["compared_with"])}
     return {"measured": found, "unknown": sorted(set(hosts) - known)}
