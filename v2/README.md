@@ -3,7 +3,7 @@
 An evidence stack for AI agents that help with Windows forensics: one agent per investigator, several per case.
 
 > **Status: test build. Use it with synthetic or CTF data only.** It has run against stand-ins for OpenSearch, the model
-> and NFS, never with a real model or a real case. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
+> and NFS, never on a real case. Two Claude models have solved made-up cases with it. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
 
 ```
 Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
@@ -17,7 +17,7 @@ Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──�
 |---|---|---|
 | `compose.yaml`, `images/` | OpenSearch, accounts, ingest, MCP server, log receiver, Ollama | Container host |
 | `ingest/` | Host map, field splitting, completeness check, clock check, unknown-log loader, memory loader | Container host |
-| `mcp/` | 36 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
+| `mcp/` | 37 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
 | `host/` | Host setup, case numbers, evidence hashes, agent identities, log cross-check, disk and memory processing | Container host |
 | `report/` | Word report and Excel workbook from approved findings | Container host |
 | `sift/` | Separate agent spaces, firewall, call log, rules, guides, the skeptic agent, `rir`, `rir-ok`, `rir-brief`, `rir-run`, `rir-survey` | SIFT VM |
@@ -69,7 +69,7 @@ Add `--local-only` to `new` and SIFT refuses to open the case with an Anthropic 
 On SIFT. `lionel` is an ordinary Linux account, not the administrator:
 
 ```bash
-sudo rir-case start ir-2026-0001 lionel --model anthropic        # or --model ollama:qwen3-coder:30b
+sudo rir-case start ir-2026-0001 lionel --model anthropic --limit 25     # or --model ollama:qwen3-coder:30b
 # then, logged in as lionel:
 rir-brief     # what triggered this, what you suspect, what to answer, what is out of scope
 rir           # your agent (rir stop ends it)
@@ -81,6 +81,24 @@ When you want the report, on the host:
 ```bash
 sudo docker compose run --rm report ir-2026-0001                 # approved findings only; --drafts adds the rest, marked
 ```
+
+It refuses while a question or a host is still open. `sudo host/case.py checklist ir-2026-0001` lists them. For a report that
+says it's unfinished, add `--interim`. To close one yourself: `--skip WS-07.E01 --why "never collected" --by lionel`.
+
+### Model, tokens and cost
+
+`sudo host/case.py usage ir-2026-0001` shows the model, effort, tokens and cost of every run. The report has the same table, and names
+the model behind each finding.
+
+| Option for `rir-case start` | Default | What it does |
+|---|---|---|
+| `--model anthropic:NAME` | `claude-opus-5-6` | The Claude model |
+| `--effort LEVEL` | `high` | low, medium, high, xhigh or max |
+| `--limit DOLLARS` | 25 | Most it may spend on the case. 0 is no limit |
+
+At 90% of the limit, searches and scripts stop and only writing up is allowed. At the limit the session ends, usually within a reply or
+two of it. To raise it: `sudo rir-case limit lionel 40`. Costs are list prices from `sift/prices.json`, so your invoice is the real
+figure. Set a limit in the Claude Console as well. A model on your own Ollama server is counted in tokens, and costs nothing here.
 
 When the case ends, run `sudo rir-case stop` on SIFT and `sudo host/case.py shut-off ir-2026-0001` on the host. Save
 `/cases` and restore the snapshot.
@@ -454,7 +472,7 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 | Any investigator can decide on any finding on the case | A colleague's key can approve a low-confidence finding nobody challenged | Limit who decides, and ask for a written reason to skip a check |
 | The skeptic uses the main agent's token | An agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | The agent can read its own token | It could end up in the model's context | A local helper that adds the token |
-| One access level, valid for 72 hours by default | Every agent can use all 36 tools | Narrower, shorter tokens |
+| One access level, valid for 72 hours by default | Every agent can use all 37 tools | Narrower, shorter tokens |
 | Approvals aren't signed | Someone with root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | Issuing and shutting off agents isn't logged | No record of who had access, or when | An identity log |
 | Names given to `case.py --by` aren't checked | Host records show who someone said they were. There is no SSO or MFA | Real sign-in on the host |
@@ -463,10 +481,10 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 
 **AI and performance**
 
-- Nothing measures how well a real model investigates. The [lab](#the-lab-cases-with-a-known-answer) scores only the server's tools.
-- Nobody knows how often a real model will stop to ask, or whether people will start approving without reading.
+- Two models solved the three made-up [lab](#the-lab-cases-with-a-known-answer) cases. Nothing has been measured on real evidence.
+- A case needed 7 to 11 answers from a person in the first test. Nobody knows if people will start approving without reading.
 - During a pause, or before the go-ahead, only the agent's rules stop it from reading files directly on SIFT.
-- Tokens, cost and time per case aren't recorded, and there is no spending limit.
+- An agent that starts a second copy of Claude Code from its shell isn't counted towards the spending limit.
 - Compaction at 400,000 tokens may be too late for good recall. Try 150,000 to 200,000 with `--compact-at`.
 - The skeptic runs on the same model as the agent.
 - The case board slows down with size: a read took 0.02 seconds with 50 decided findings, 1.8 with 500, about 2 minutes with 3,000.
@@ -479,10 +497,10 @@ Built without access to these, so expect to fix something on first use:
 - A real OpenSearch (run `check`), `auditd` on a real SIFT VM, and real NFS shares
 - Two separate VMs. Two agents on one machine were tested, on Ubuntu 24.04 with systemd
 - A full disk image through `host/process.sh`, or OpenRelik's actual output
-- Any real model, from Anthropic or through Ollama: the agent's session was driven by a scripted stand-in
+- A real model inside the SIFT machine. Opus and Sonnet were tested against the server from outside it, and Ollama models not at all
 - Codex
 - Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
-- How well a real model follows the case start, approvals, claim labels and playbooks, or challenges a finding
+- The skeptic agent with a real model
 - A real model working out a log format. The formats in the tests were written by hand
 - Clock comparison and most artifacts on real multi-host data; the sample case has event logs and registry only
 

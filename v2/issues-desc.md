@@ -28,6 +28,9 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-038 | Our stand-in test database crashed on a normal time filter | It handles it |
 | RIR-040 | You couldn't start from evidence already in OpenSearch | Give the agent the index name, approve it, and it starts from there |
 | RIR-046 | Loading two disks at the same time made RocketIR forget one of them | You can load several at once. Loading the same disk twice at once is refused |
+| RIR-020 | Nothing tracked or limited what a case cost | Every run shows its tokens and cost, and stops at a limit you set |
+| RIR-048 | A finding didn't say which AI model wrote it | The report names the model behind each finding |
+| RIR-030 | Nothing checked that every question was answered or every computer looked at | The report can't be written until each one is closed |
 
 ## Still open
 
@@ -36,23 +39,21 @@ A short version of [issues.md](issues.md), with the same numbers.
 | Issue | What is wrong |
 |---|---|
 | RIR-011 | The agent could pretend its work was checked by a second agent |
-| RIR-019 | We don't know yet how well a real AI model investigates |
-| RIR-030 | Nothing checks that every question you asked was answered, or every computer was looked at |
-| RIR-041 | We haven't tested whether text planted by an attacker can mislead the agent |
+| RIR-019 | Two AI models solved our made-up cases, but none has been tried on real evidence |
+| RIR-041 | Both models ignored a simple trap for AI. Cleverer ones haven't been tried |
 | RIR-042 | When the agent is paused, its command line still works |
 
 **Cost, speed and clarity**
 
 | Issue | What is wrong |
 |---|---|
-| RIR-020 | Nothing tracks or limits what a case costs |
 | RIR-021 | Long sessions may be shortened too late, so the agent could forget details |
 | RIR-022 | The checking agent uses the same AI model, so it may make the same mistakes |
 | RIR-023 | The shared case board gets very slow with thousands of findings |
 | RIR-025 | The case overview is longer than it needs to be |
 | RIR-026 | Similar alerts aren't grouped, and long ones are cut short |
 | RIR-027 | Searching for a very short file name returns unrelated files |
-| RIR-039 | The agent may stop to ask too often. We need a real model to find out |
+| RIR-039 | The agent needs 7 to 11 answers a case. We don't know yet if people will keep reading before they say yes |
 | RIR-043 | It has no threat intel or list of normal Windows files to compare against |
 | RIR-044 | It works with fewer forensic tools than Valhuntir |
 | RIR-045 | You can only review findings in a terminal |
@@ -62,10 +63,13 @@ A short version of [issues.md](issues.md), with the same numbers.
 | Issue | What is wrong |
 |---|---|
 | RIR-047 | Some tools update on their own, so the same disk could give slightly different results later |
-| RIR-048 | A finding doesn't say which AI model wrote it |
 | RIR-050 | There is no backup |
 | RIR-051 | Our own services don't check they're talking to the real database. The risk is small while they share a private network |
 | RIR-052 | Nothing tests a change automatically before it's on GitHub |
+| RIR-053 | An agent could start a second copy of the AI program that isn't counted towards the limit |
+| RIR-054 | A finding backed by one solid record can't be approved, even when that record is enough |
+| RIR-055 | Agents skip some rules that are only written down, such as logging their reasoning |
+| RIR-056 | Our made-up cases are too easy to tell good models from very good ones |
 
 **Later, when several people or agents use it**
 

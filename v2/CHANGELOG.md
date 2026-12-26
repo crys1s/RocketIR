@@ -7,6 +7,28 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Unreleased
 
+### 26 December 2026: cost, finished cases, and the first real models
+
+**Added**
+
+- Model, effort, tokens and cost of every run, in the call log, `case.py usage` and the report (RIR-020, RIR-048).
+- A spending limit per case, 25 dollars by default. At 90% only writing up is allowed, and at the limit the session ends.
+- `close_item`, `case.py checklist` and `--interim`: no report while a question or host is unchecked (RIR-030).
+- `lab/score_model.py` scores a model's findings against a sealed answer.
+
+**Tested**
+
+- The limit, with the real Claude Code and a scripted model.
+- Opus 5.6 and Sonnet 5.6 on three made-up cases: both found 38 of 38 facts. They ran in the cloud through a command line, not on a SIFT machine, with a stand-in database.
+
+**Fixed in the test tools**
+
+- The stand-in database dropped the connection on valid queries (`multi_terms`, IP ranges, short wildcards), ignored sort order and mixed up exports running at once.
+
+**Found, not fixed:** RIR-053 to RIR-056.
+
+**Before you update:** run `setup-sift.sh` again on each SIFT machine. The call log needs `spending.py` and `prices.json`.
+
 ### 26 December 2026: several disks can load at once
 
 **Fixed**

@@ -157,6 +157,24 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limit:** the locks work between containers on one machine, not on a shared network folder.
 - **Test:** `test_two_loads_at_once`, `test_existing_index_beside_a_load`
 
+### RIR-020 No record of tokens or cost, and no limit (medium)
+
+- **Fix:** `sift/spending.py`, run by `call-log.py`, counts every model reply from the session files Claude Code writes, with list prices from `prices.json`. Each line of the call log carries the run's totals, and `case.py usage` and the report show them. `rir-case start --limit` sets a limit per case, 25 dollars unless you say otherwise. At 90% only writing up is allowed. At the limit the session ends.
+- **Found while testing:** refusing calls at the limit wasn't enough. The model answered each refusal, which cost more, so the hook now ends the session.
+- **Remaining limit:** it can go over by the reply or two already under way. An agent that starts another copy of Claude Code from its shell isn't counted (RIR-053). Prices are list prices and need updating by hand.
+- **Test:** `sift/tests/test_spending.py`, and an end-to-end run with the real Claude Code and a scripted model
+
+### RIR-048 Findings didn't say which model wrote them (medium)
+
+- **Fix:** model and effort are set per agent (`--model anthropic:NAME`, `--effort`) and logged with every call. The report matches each finding to the call that wrote it and names the model and effort.
+- **Test:** `test_report`
+
+### RIR-030 Nothing checked that every question and host was finished (high)
+
+- **Fix:** `records.checklist()` builds the list from the briefing and the evidence, and `close_item` closes each entry. An answer needs a finding, "no sign" needs a logged search, and a host needs a search of that host alone. The report and the summary are refused while anything is open. `--interim` writes one that says so, and `case.py checklist --skip` lets a person close an item.
+- **Remaining limit:** it proves the agent looked, not that it looked well.
+- **Test:** `test_checklist`, `test_report`
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
@@ -170,13 +188,12 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 | RIR-011 | high | The skeptic uses the main agent's token, so an agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | RIR-012 | high | Approvals aren't signed. Root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | RIR-013 | medium | The agent can read its own token, which could end up in the model's context | A local helper that adds the token |
-| RIR-014 | medium | One access level for all 36 tools, valid 72 hours by default | Narrower, shorter tokens |
+| RIR-014 | medium | One access level for all 37 tools, valid 72 hours by default | Narrower, shorter tokens |
 | RIR-015 | medium | Issuing and shutting off agents isn't logged | An identity log |
 | RIR-016 | medium | Names given to `case.py --by` aren't checked. No SSO or MFA | Real sign-in on the host |
 | RIR-017 | medium | One database account reads every case, so only server code keeps cases apart | An account per case |
 | RIR-018 | medium | The log receiver has no sign-in or encryption, so a machine on the lab network could send false entries | Mutual TLS |
-| RIR-019 | high | Nothing measures how well a real model investigates. The lab only scores the tools | Run models on the lab cases |
-| RIR-020 | medium | Tokens, cost and time per case aren't recorded, and there is no spending limit | Record usage, add a cap |
+| RIR-019 | high | Opus 5.6 and Sonnet 5.6 each found 38 of 38 facts on three made-up cases, but outside the SIFT machine and with a stand-in database. Neither has worked on real evidence | One public disk image with a published answer, through the whole stack |
 | RIR-021 | medium | Compaction at 400,000 tokens may be too late for good recall | Test 150,000 to 200,000 with `--compact-at` |
 | RIR-022 | medium | The skeptic runs on the same model as the agent, so it may share its mistakes | Allow a different model |
 | RIR-023 | medium | The case board slows with size: 1.8 seconds a read at 500 decided findings, about 2 minutes at 3,000 | Index the board |
@@ -193,19 +210,18 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-030 | high | The questions in the briefing are plain text. The agent's rules now tell it to close each one, but nothing checks that it did, or that every host was examined | Track questions and hosts as items, and list open ones in the report |
 
 ### From the approval and proof work, 26 December 2026
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-039 | medium | Nobody knows how often a real model will stop to ask. Too many stops slow a case and teach people to press yes without reading | Count stops and answers per case in the model test, then drop the kinds that are always approved |
+| RIR-039 | medium | In the first model test each case needed 7 to 11 answers from a person, about half of them to approve findings. Whether people start pressing yes without reading is still unknown | Watch it on a real case, then drop the kinds that are always approved |
 
 ### From the Valhuntir comparison and gap map, 26 December 2026
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-041 | high | Nobody has measured whether instructions planted in evidence change what a real model does | Plant some in lab cases and count how often they work |
+| RIR-041 | high | Six of six model runs reported a planted file name and none obeyed it. Only that one simple trick was tested | More kinds, such as text in a log field, a script or a fake tool answer |
 | RIR-042 | high | A pause stops searches, but the agent's shell keeps working | Freeze the agent's processes during a pause |
 | RIR-043 | medium | No threat intel and no list of known-good Windows files, so the agent relies on the model's memory. Valhuntir has both | A Windows baseline first, then MISP or OpenCTI |
 | RIR-044 | medium | No YARA, Velociraptor or Zimmerman tools. Valhuntir has them | YARA first |
@@ -216,10 +232,23 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
 | RIR-047 | medium | `host/process.sh` uses the plaso image tag `latest` unless `PLASO_VERSION` is set, and most Python packages have a version range, so results may differ between installs | Pin versions, and store the plaso version with each host |
-| RIR-048 | medium | On Anthropic, neither the model nor the effort level is set, and no finding or log names the model that produced it | Set both per agent, and save them with every finding |
 | RIR-049 | medium | Entries in the audit logs aren't linked, so an edit or a cut inside one log shows only when `crosscheck` compares it with the others | Put the previous entry's hash in each entry |
 | RIR-050 | medium | No backup or restore for the index, findings, approvals or custody records | A backup command with a tested restore |
 | RIR-051 | low | RocketIR's containers don't check OpenSearch's certificate (`OPENSEARCH_VERIFY: "false"`). They share a private network, so the risk is small until the database moves | Give the containers the certificate and check it |
 | RIR-052 | low | No tests run on GitHub, so a push can break something unnoticed | Run the unit tests and the playbook check on every push |
+
+### From building the spending limit, 26 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-053 | medium | An agent could start another copy of Claude Code from its shell with a different home folder. That use wouldn't be counted | Count at the network edge, through a proxy. Until then, set a limit in the Claude Console too |
+
+### From the first model test, 26 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-054 | medium | `ask_to_log` refuses a finding that rests on one kind of record, even when that record proves itself, such as a file's name. Four of six runs hit this | Allow a single record when every claim is recorded, and show the person that it stands alone |
+| RIR-055 | medium | Rules that are only written down get skipped. `log_reasoning` was called 0 to 3 times a case despite the reminder, and three of six runs never asked before chasing indicators across hosts | Enforce the ones that matter in the server, and drop the rest |
+| RIR-056 | medium | The lab cases are too easy: two models scored 100% | More hosts, missing logs, two intruders, more misleading activity |
 
 Parts never tested are listed under "Not tested yet" in the [README](README.md).
