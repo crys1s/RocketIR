@@ -1,6 +1,7 @@
 """Write the case's Word report and Excel workbook from approved findings.
 
-    report.py <case> [--drafts]        --drafts adds findings nobody has approved, marked as drafts"""
+    report.py <case> [--drafts] [--interim]
+--drafts adds findings nobody has approved, marked as drafts. --interim writes the report while questions or hosts are still open, and says so."""
 from __future__ import annotations
 
 import json
@@ -55,7 +56,7 @@ def read_json(path: Path, default):
 
 
 class Case:
-    def __init__(self, case: str, drafts: bool):
+    def __init__(self, case: str, drafts: bool, interim: bool = False):
         state, custody = Path(ENV("RIR_STATE", "/state")) / case, Path(ENV("RIR_CUSTODY", "/custody")) / case
         self.id, self.about = case, read_json(custody / "case.json", {"title": case})
         every = records.findings(case)
@@ -68,6 +69,13 @@ class Case:
         self.manifest = read_json(state / "manifest.json", {"hosts": {}})
         self.logs = read_json(state / "logs.json", {})
         self.evidence = read_json(custody / "evidence.json", {})
+        self.items = records.checklist(case, self.manifest, self.logs)
+        self.open = records.still_open(self.items)
+        if self.open and not (interim or drafts):
+            sys.exit(f"STOPPED: {len(self.open)} item(s) still open:\n  " + "\n  ".join(self.open) + "\nThe agent closes them with close_item, or you can: case.py checklist. For a report that says it's unfinished, add --interim.")
+        audit = Path(ENV("RIR_AUDIT", "/audit"))
+        said = records.sift_lines(audit, case)
+        self.used, self.model = records.runs(said), {f["id"]: records.written_by(audit, case, said, f) for f in every}
         self.briefing, self.summary = records.approved_text(case, "briefing"), records.approved_text(case, "summary")
         self.go_ahead = records.approved_text(case, "go_ahead")
         self.runs = {r: read_json(records.ROOT / case / "runs" / f"{r}.json", {}) for f in self.findings for r in f.get("runs", [])}
@@ -276,6 +284,8 @@ def report(c: Case, path: Path) -> None:
     r.p(f"{c.id}. Prepared {stamp(c.made)} UTC. All times are UTC unless a note says otherwise.")
     if c.drafts:
         r.p(f"This copy includes {len(c.drafts)} finding(s) that nobody has approved. Don't send it outside the team.", "DRAFT.")
+    if c.open:
+        r.p(f"{len(c.open)} question(s) or piece(s) of evidence haven't been finished. They are listed under What we checked.", "INTERIM.")
     r.h("Summary")
     if c.summary:
         r.p(c.summary["text"])
@@ -320,7 +330,12 @@ def report(c: Case, path: Path) -> None:
         for x in f["files_not_verified_by_server"]:
             r.p(f"{x['image']} {x['path']}, SHA-256 {x['sha256']}. Extracted by the agent and not checked by the server.", "File:")
         if f["state"] == "LOGGED":
-            r.p(f"{f['id']}, version {f['version']}, approved by {f['decided_by']} on {stamp(f['decided_at'])} UTC.")
+            r.p(f"{f['id']}, version {f['version']}, approved by {f['decided_by']} on {stamp(f['decided_at'])} UTC. Drafted by an AI model: {c.model[f['id']]}.")
+
+    if c.items:
+        r.h("What we checked")
+        r.table(["Question or evidence", "Result", "In short"], [32, 16, 56],
+                [[i["text"], i["closed"]["result"].replace("_", " ") if i["closed"] else "NOT FINISHED", i["closed"]["summary"] + (f" ({', '.join(i['closed']['findings'])})" if i["closed"]["findings"] else "") if i["closed"] else ""] for i in c.items])
 
     if c.agreed:
         r.h("Other conclusions an investigator approved")
@@ -365,18 +380,25 @@ def report(c: Case, path: Path) -> None:
         r.h("Scripts the findings rest on")
         r.p("Each script is kept with the case, with its output, and can be run again.")
         r.table(["Run", "Command", "Script SHA-256"], [16, 44, 44], [[k, " ".join(x.get("command", ["missing"])), x.get("script_sha256", "missing")] for k, x in c.runs.items()])
+    r.h("AI models used")
+    if c.used:
+        r.p("Counted on the agent's machine. Costs are list prices, so an estimate.")
+        r.table(["Agent and run", "Model", "Effort", "Tokens in", "Tokens out", "Cost"], [24, 26, 12, 18, 14, 10],
+                [[f"{u['agent']}, {stamp(u['from'])}", u["model"], u["effort"], f"{sum(v for k, v in u['tokens'].items() if k != 'output'):,}", f"{u['tokens']['output']:,}", f"${u['usd']:.2f}"] for u in c.used])
+    else:
+        r.p("The agent's machine recorded no model use for this case.")
     r.d.core_properties.title, r.d.core_properties.author = clean(c.about["title"]), "RocketIR"
     r.d.save(path)
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if a != "--drafts"]
+    args = [a for a in sys.argv[1:] if a not in ("--drafts", "--interim")]
     if len(args) != 1 or not re.fullmatch(r"ir-\d{4}-\d{4}", args[0]):
-        sys.exit("Usage: report ir-2026-0001 [--drafts]")
-    c = Case(args[0], "--drafts" in sys.argv)
+        sys.exit("Usage: report ir-2026-0001 [--drafts] [--interim]")
+    c = Case(args[0], "--drafts" in sys.argv, "--interim" in sys.argv)
     folder = Path(ENV("RIR_REPORTS", "/reports")) / c.id
     folder.mkdir(parents=True, exist_ok=True)
-    name = f"{when(c.made):%Y%m%d-%H%M%S}" + ("-DRAFT" if c.drafts else "")
+    name = f"{when(c.made):%Y%m%d-%H%M%S}" + ("-DRAFT" if c.drafts else "-INTERIM" if c.open else "")
     report(c, folder / f"{c.id}-report-{name}.docx")
     workbook(c, folder / f"{c.id}-timeline-{name}.xlsx")
     originals = [records.original(c.id, x["ref"]) for f in [*c.findings, *c.agreed] for x in f["records"]]

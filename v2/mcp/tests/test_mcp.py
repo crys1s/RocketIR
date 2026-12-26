@@ -542,6 +542,19 @@ class T(unittest.TestCase):
         s = self.call("case_status", t); self.assertIn("Did it spread?", s["briefing"]); self.assertEqual(s["go_ahead"]["depth"], "standard"); self.assertNotIn("evidence_changed_since_go_ahead", s)
         run("shut-off", case)
 
+    def test_checklist(self):
+        case = run("new", "Odd logons", "--by", "lionel").strip(); t, k = keys(case, "cleo"); (D / f"state/{case}").mkdir(parents=True, exist_ok=True)
+        m = json.loads((D / f"state/{LAB}/manifest.json").read_text()); m.update(case=case, hosts={h: v for h, v in m["hosts"].items() if h != "WEB02.E01"}); (D / f"state/{case}/manifest.json").write_text(json.dumps(m))
+        ask = lambda *q: self.web("/answers", k, {"id": self.call("start_case", t, questions=list(q))["question_id"], "ok": True, "text": ""}); left = lambda: self.call("case_status", t)["still_open"]
+        ask("Who logged on?", "Was data taken?"); self.assertEqual(left(), ["Q1: Who logged on?", "Q2: Was data taken?", "DC01.E01"])                  # a host that failed to load can't be examined
+        C = lambda item, result, **a: self.call("close_item", t, item=item, result=result, summary="What I looked at and what I found", **a); hit = self.call("logons", t, image="DC01.E01", logon_type=10)
+        self.assertIn("No item", C("Q9", "no_sign")["note"]); self.assertIn("isn't the audit_id", C("Q1", "no_sign", searches=["0" * 16])["note"]); self.assertIn("No finding", C("Q1", "answered", findings=["F-nope"])["note"])
+        f = self.call("record_finding", t, title="Admin over RDP", observation="Admin logged on over RDP", interpretation="Perhaps stolen", confidence="low", why_this_confidence="One log shows it directly", unsure_about="Remote admins", refs=[hit["rows"][0]["ref"]]); self.assertIn("id", f, f); f = f["id"]
+        self.assertEqual(C("Q1", "answered", findings=[f])["still_open"], ["Q2: Was data taken?", "DC01.E01"]); C("DC01.E01", "answered", findings=[f], searches=[hit["audit_id"]]); self.assertEqual(left(), ["Q2: Was data taken?"])
+        self.assertIn("OPEN    Q2", run("checklist", case, ok=False)); self.assertIn("Say who", run("checklist", case, "--skip", "Q2", ok=False)); self.assertIn("no firewall logs", run("checklist", case, "--skip", "Q2", "--why", "no firewall logs", "--by", "lionel")); self.assertEqual(left(), [])
+        ask("Who logged on?", "Was mail read?"); self.assertEqual(left(), ["Q2: Was mail read?"]); self.assertIn("Closed Q1", (D / f"exports/{case}/forensic_reasoning.md").read_text())      # same words stay closed, new ones open
+        self.web("/texts", k, {"kind": "briefing", "text": "Free text.\nWho did it?"}); self.assertEqual(left(), ["Q1: Who did it?"]); run("shut-off", case)
+
     def test_broken_tool_pauses(self):
         t, k = keys(LAB, "faye"); stub.down = True; r = self.call("logons", t); stub.down = False
         self.assertEqual(r["status"], "search_failed"); self.assertIn("503", r["notes"][0]); self.assertNotIn("rir_read:", r["notes"][0])
@@ -622,7 +635,17 @@ class T(unittest.TestCase):
             with redirect_stdout(StringIO()): report.main()
             new = sorted((D / f"reports/{FLEET}").iterdir(), key=lambda p: p.stat().st_mtime)[::-1]
             return openpyxl.load_workbook(next(p for p in new if p.suffix == ".xlsx")), "\n".join(x.text for x in docx.Document(next(p for p in new if p.suffix == ".docx")).element.body.iter() if x.tag.endswith("}t") and x.text)
-        x, w = make(); self.assertEqual(x.sheetnames, ["Timeline", "IOCs", "Findings", "Evidence", "Gaps"])
+        with self.assertRaisesRegex(SystemExit, "3 item.s. still open"): make()
+        log = [json.loads(x) for x in (D / f"audit/{FLEET}/mcp.jsonl").read_text().splitlines()]; made = next(x for x in log if x.get("tool") == "record_finding" and x["event"] == "asked")
+        (D / "audit/sift").mkdir(exist_ok=True)
+        (D / "audit/sift/u.log").write_text("".join("2026 10.0.0.1 <133>x rir-agent: " + json.dumps({"event": "PreToolUse", "case": FLEET, "agent": "rae", "session": s, "at": f"2026-12-26T10:0{n}:00+00:00", "tool": "mcp__rocketir__record_finding",
+            "args_sha256": made["args_sha256"], "model": "claude-opus-5-6", "effort": "high", "limit_usd": 25, "run": {"claude-opus-5-6": {"replies": n, "tokens": [n, 0, 0, 1000 * n, 50], "usd": n / 4}}}) + "\n" for s, n in (("s1", 1), ("s1", 3), ("s2", 2))))
+        out = run("usage", FLEET); self.assertIn("about $0.75", out); self.assertIn("rae: about $1.25 of $25.00", out)            # the last line of each run, not the sum of its lines
+        x, w = make("--interim"); self.assertIn("INTERIM", w); self.assertIn("NOT FINISHED", w); self.assertIn("Drafted by an AI model: claude-opus-5-6, high effort", w); self.assertIn("$0.75", w); time.sleep(1.1)
+        for pc in ("PC1.E01", "PC2.E01", "PC3.E01"):
+            wide, own = self.call("rare_values", t, field="proc_group")["audit_id"], self.call("programs_run", t, image=pc)["audit_id"]; C = lambda **a: self.call("close_item", t, **{**dict(item=pc, summary="Looked at programs run and services"), **a})
+            self.assertIn("of PC", C(result="no_sign", searches=[wide])["note"]); self.assertIn("needs the findings", C(result="answered", searches=[own])["note"]); self.assertEqual(C(result="no_sign", searches=[own, wide])["status"], "ok")
+        (D / f"reports/{FLEET}").mkdir(exist_ok=True); x, w = make(); self.assertNotIn("INTERIM", w); self.assertEqual(x.sheetnames, ["Timeline", "IOCs", "Findings", "Evidence", "Gaps"])
         self.assertEqual([(x["Timeline"]["C2"].value, x["Timeline"]["C2"].data_type), x["Timeline"].max_row, x["IOCs"]["B2"].value], [("=cmd|calc odd.exe appeared", "s"), 2, "odd.exe"])
         self.assertEqual(str(x["Timeline"]["A2"].value), "2020-09-13 12:26:42"); self.assertFalse([c for s in x for row in s for c in row if c.data_type == "f"])
         self.assertNotIn("Only a draft", w); self.assertIn("nobody has decided on them: 1 draft", w); self.assertNotIn("\u202e", w); self.assertNotIn("\u200b", w)

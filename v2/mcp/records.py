@@ -42,10 +42,69 @@ def evidence_list(manifest: dict, logs: dict, registered: dict) -> list[dict]:
     return rows
 
 
+def checklist(case: str, manifest: dict, logs: dict) -> list[dict]:
+    """Every question in the briefing and every piece of evidence that can be searched, and how each was closed.
+    Built here from the briefing and the manifest, so an agent can't leave one out."""
+    brief = approved_text(case, "briefing") or {}
+    asked = brief.get("answers", {}).get("Questions to answer", []) or [x.strip() for x in brief.get("text", "").splitlines() if x.strip().endswith("?")]      # one a person typed has no fields
+    items = [{"item": f"Q{n}", "kind": "question", "text": q} for n, q in enumerate(asked, 1)]
+    items += [{"item": k, "kind": "evidence", "text": k} for k, v in {**manifest.get("hosts", {}), **logs}.items() if v["status"].startswith("ready") and not k.upper().startswith("BASELINE")]
+    closed = {(c["kind"], c["text"]): c for c in lines(case, "closed")}          # by text, so a reworded question is open again
+    return [{**i, "closed": closed.get((i["kind"], i["text"]))} for i in items]
+
+
+def still_open(items: list[dict]) -> list[str]:
+    return [i["item"] + (f": {i['text']}" if i["kind"] == "question" else "") for i in items if not i["closed"]]
+
+
 def new_since(go_ahead: dict, rows: list[dict]) -> list[str]:
     """Evidence that wasn't on the list a person agreed to, or changed since."""
     agreed = {(r["name"], r["status"], r["id"]) for r in go_ahead["evidence"]}
     return [r["name"] for r in rows if (r["name"], r["status"], r["id"]) not in agreed]
+
+
+KINDS = ("input", "cache_write_5m", "cache_write_1h", "cache_read", "output")
+
+
+def sift_lines(audit: Path, case: str) -> list[dict]:
+    """What the agents' machines logged about this case, as it reached the host."""
+    out = []
+    for path in sorted((audit / "sift").glob("*.log")):
+        for line in path.read_text(errors="replace").splitlines():
+            if " rir-agent: {" in line or " rir-agent {" in line:
+                try:
+                    r = json.loads(line[line.index("{"):])
+                except ValueError:                                    # cut short on the way
+                    continue
+                if r.get("case") == case:
+                    out.append(r)
+    return out
+
+
+def runs(rows: list[dict]) -> list[dict]:
+    """Every session, by agent and model: replies, tokens and list-price cost. Totals only grow, so the last line of a session holds them."""
+    last, first, effort = {}, {}, {}
+    for r in rows:
+        if r.get("run") is not None:
+            k = (r["agent"], r["session"])
+            last[k] = r
+            first.setdefault(k, r["at"])
+            if r.get("effort"):
+                effort.setdefault(k, []).append(r["effort"])
+    return [{"agent": a, "session": s, "from": first[a, s], "to": r["at"], "model": m, "effort": ", ".join(dict.fromkeys(effort.get((a, s), []))) or "not recorded", "replies": u["replies"],
+             "tokens": dict(zip(KINDS, u["tokens"])), "usd": u["usd"], "price": u.get("price", "list"), "limit_usd": r.get("limit_usd", 0)}
+            for (a, s), r in last.items() for m, u in r["run"].items()]
+
+
+def written_by(audit: Path, case: str, rows: list[dict], finding: dict) -> str:
+    """The model that wrote this version of a finding: the machine's log and the server's log hold the same call."""
+    path = audit / case / "mcp.jsonl"
+    call = next((x for x in map(json.loads, path.read_text().splitlines()) if x.get("call") == finding.get("call") and x.get("event") == "asked"), None) if path.exists() else None
+    if call:
+        for r in rows:
+            if r.get("model") and r["agent"] == call["agent"] and r["args_sha256"] == call["args_sha256"] and r["tool"].endswith("__" + call["tool"]):
+                return r["model"] + (f", {r['effort']} effort" if r.get("effort") else "")
+    return "not recorded"
 
 
 def original(case: str, ref: str) -> dict:

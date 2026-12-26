@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Give an investigator's agent its own space on this machine. Run as an administrator.
-#   sudo rir-case start <case> <name> --model anthropic
+#   sudo rir-case start <case> <name> --model anthropic[:claude-opus-5-6]
 #   sudo rir-case start <case> <name> --model ollama:<model> [--ollama IP:PORT]
 #        [--login ACCOUNT]      the investigator's Linux account, if it isn't <name>
+#        [--effort high]        low, medium, high, xhigh or max
+#        [--limit 25]           most it may spend on the case, in dollars. 0 is no limit. Local models cost nothing
+#   sudo rir-case limit <name> <dollars>     change the limit of an open agent
 #   sudo rir-case stop [name]    one agent, or all of them and the case
 #   sudo rir-case list
 # One machine works on one case at a time. Several agents on that case can share it.
@@ -13,6 +16,7 @@ umask 022
 [ "$(id -u)" = 0 ] || { echo "Run with sudo" >&2; exit 2; }
 fail() { echo "$1" >&2; exit "${2:-2}"; }
 field() { sed -n "s/^$2=//p" "/etc/rir/agents/$1.env"; }
+money() { [[ $1 =~ ^[0-9]{1,5}(\.[0-9]{1,2})?$ ]] || fail "Write the limit in dollars, such as 25 or 7.50. 0 is no limit."; }
 open_agents() { find /etc/rir/agents -name '*.env' -printf '%f\n' | sed 's/\.env$//' | sort; }
 
 # Rebuild the firewall and name pins from the agents that are open now.
@@ -51,7 +55,12 @@ close_case() {
 command=${1:-}; shift || true
 case $command in
 list) echo "Case: $(cat /etc/rir/case 2>/dev/null || echo none)"
-  for a in $(open_agents); do echo "  $(field "$a" RIR_NAME)  account $a  login $(field "$a" RIR_LOGIN)  model $(field "$a" RIR_MODEL_SOURCE) $(field "$a" RIR_MODEL)"; done;;
+  for a in $(open_agents); do echo "  $(field "$a" RIR_NAME)  account $a  login $(field "$a" RIR_LOGIN)  model $(field "$a" RIR_MODEL)  effort $(field "$a" RIR_EFFORT)  limit \$$(field "$a" RIR_LIMIT_USD)"; done;;
+limit)
+  name=${1:?name}; money "${2:?dollars}"; account=$(cat /etc/rir/case 2>/dev/null)-$name
+  [ -f "/etc/rir/agents/$account.env" ] || fail "$name has no open agent here"
+  sed -i "s/^RIR_LIMIT_USD=.*/RIR_LIMIT_USD=$2/" "/etc/rir/agents/$account.env"
+  echo "$name's agent may now spend \$$2 on this case. It can go on at once.";;
 stop)
   if [ $# -gt 0 ]; then
     account=$(cat /etc/rir/case 2>/dev/null)-$1; [ -f "/etc/rir/agents/$account.env" ] || fail "$1 has no open agent here"
@@ -62,12 +71,14 @@ stop)
   else echo "$1's agent is stopped"; fi;;
 start)
   case_name=${1:?case}; name=${2:?investigator name}; shift 2
-  model='' login=$name
+  model='' login=$name effort=high limit=25
   while [ $# -gt 1 ]; do case $1 in
-    --model) model=$2;; --ollama) RIR_OLLAMA=$2;; --login) login=$2;; *) fail "Unknown option: $1";; esac; shift 2; done
+    --model) model=$2;; --ollama) RIR_OLLAMA=$2;; --login) login=$2;; --effort) effort=$2;; --limit) limit=$2;; *) fail "Unknown option: $1";; esac; shift 2; done
   [ $# = 0 ] || fail "Missing a value for $1"
   [[ $case_name =~ ^ir-[0-9]{4}-[0-9]{4}$ ]] || fail "Case numbers look like ir-2026-0001"
   [[ $name =~ ^[a-z][a-z0-9]{0,15}$ ]] || fail "Name: 1 to 16 lowercase letters and digits"
+  [[ $effort =~ ^(low|medium|high|xhigh|max)$ ]] || fail "Effort: low, medium, high, xhigh or max"
+  money "$limit"
   now=$(cat /etc/rir/case 2>/dev/null || true)
   [ -z "$now" ] || [ "$now" = "$case_name" ] || fail "This machine is working on $now. One machine, one case: use another VM, or stop $now first."
   uid=$(id -u "$login" 2>/dev/null) || fail "No Linux account $login. Create one for the investigator, or use --login."
@@ -83,8 +94,9 @@ start)
 
   model_name='' context=0
   case $model in
-    anthropic) source_name=anthropic;;
-    ollama:*) source_name=ollama model_name=${model#ollama:}
+    anthropic|anthropic:*) source_name=anthropic model_name=${model#anthropic}; model_name=${model_name#:}; model_name=${model_name:-claude-opus-5-6}
+      [[ $model_name =~ ^claude-[a-z0-9-]+$ ]] || fail "Bad model name";;
+    ollama:*) limit=0 source_name=ollama model_name=${model#ollama:}
       [[ $model_name =~ ^[A-Za-z0-9._/:-]+$ ]] || fail "Bad model name"
       # Ollama's cloud models run on Ollama's servers, not yours.
       [[ ! $model_name =~ cloud$ ]] || fail "$model_name runs in Ollama's cloud, so evidence would leave your lab"
@@ -135,6 +147,8 @@ RIR_MODEL=$model_name
 RIR_OLLAMA_URL=http://$RIR_OLLAMA
 RIR_CONTEXT=$context
 RIR_COMPACT_AT=$RIR_COMPACT_AT
+RIR_EFFORT=$effort
+RIR_LIMIT_USD=$limit
 ENV
   printf 'https://%s:8443 %s\n' "$RIR_MCP_NAME" "$key" > "/etc/rir/keys/$login")
   chgrp "$account" "/etc/rir/agents/$account.env"; chmod 640 "/etc/rir/agents/$account.env"
@@ -142,5 +156,5 @@ ENV
   echo "$account" > "/etc/rir/logins/$login"
   apply_rules || { stop_agent "$account"; apply_rules || true; [ -n "$others" ] || close_case; exit 1; }
   echo "$name's agent is open on $case_name. As $login, run: rir";;
-*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case stop [name], or rir-case list";;
+*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case limit <name> <dollars>, rir-case stop [name], or rir-case list";;
 esac

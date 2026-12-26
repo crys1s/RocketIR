@@ -15,6 +15,8 @@
   case.py go-ahead  <case> [--by NAME --depth DEPTH]     show the evidence list, and let analysis start
   case.py use-index <case> <index> --by NAME            start from an OpenSearch index you already have
   case.py findings  <case>                               the case's findings, then drafts
+  case.py usage <case>                                   model, tokens and cost of every run
+  case.py checklist <case> [--skip ITEM --why "..." --by NAME]     questions and hosts still open
   case.py crosscheck <case>                              compare the agents' logs with the server's
 """
 import argparse, collections, contextlib, fcntl, hashlib, json, os, re, secrets, shutil, subprocess, sys, time
@@ -377,20 +379,58 @@ def questions(a):
                     + (f"{x['by']}: {'yes ' if x['ok'] else 'no ' if x['ok'] is False else ''}{x['text']}" if x else "WAITING")))
 
 
+def usage(a):
+    """What each run used, by model. Costs are list prices, so an estimate; your invoice is the real figure."""
+    known(a.case)
+    rows = records.sift_lines(data_dir() / "audit", a.case)
+    every = records.runs(rows)
+    if not every:
+        return print("Nothing recorded yet.")
+    for r in every:
+        t = r["tokens"]
+        print(plain(f"{r['from'][:16]} to {r['to'][11:16]} UTC  {r['agent']}  {r['model']}  effort {r['effort']}  run {r['session'][:8]}\n"
+                    f"  {r['replies']} replies. Tokens: {t['input']:,} new, {t['cache_write_5m'] + t['cache_write_1h']:,} written to cache, {t['cache_read']:,} read from cache, {t['output']:,} out\n"
+                    f"  about ${r['usd']:.2f}" + ("" if r["price"] == "list" else f" ({r['price']})")))
+    for who in dict.fromkeys(r["agent"] for r in every):
+        mine, limit = sum(r["usd"] for r in every if r["agent"] == who), next(r["limit_usd"] for r in reversed(every) if r["agent"] == who)
+        print(f"{who}: about ${mine:.2f}" + (f" of ${limit:.2f}" if limit else ", no limit"))
+    if refused := sum(1 for r in rows if r.get("refused")):
+        print(f"{refused} call(s) refused because of the limit")
+
+
+def checklist(a):
+    """Questions and hosts, and how each was closed. A person can close one too."""
+    known(a.case)
+    records.ROOT = data_dir() / "findings"
+    state = data_dir() / "state" / a.case
+    every = lambda: records.checklist(a.case, load(state / "manifest.json"), load(state / "logs.json"))
+    if a.skip:
+        it = next((i for i in every() if i["item"] == a.skip), None)
+        if not it or not a.by or not a.why:
+            sys.exit(f"No item {a.skip}" if not it else "Say who and why: --by NAME --why \"...\"")
+        folder = records.ROOT / a.case
+        folder.mkdir(exist_ok=True)
+        with open(folder / "closed.jsonl", "a") as f:
+            f.write(json.dumps({"kind": it["kind"], "text": it["text"], "result": "not_possible", "summary": a.why, "findings": [], "searches": [], "by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+        if os.geteuid() == 0:                                       # the MCP server adds to it too
+            for p in (folder, folder / "closed.jsonl"):
+                os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
+    for i in every():
+        c = i["closed"]
+        print(plain(f"{'closed' if c else 'OPEN  '}  {i['item']}" + (f": {i['text']}" if i["kind"] == "question" else "") + (f"\n          {c['result'].replace('_', ' ')}, by {c['by']}: {c['summary']}" if c else "")))
+    return 1 if records.still_open(every()) else 0
+
+
 def crosscheck(a):
     """Every tool call is logged twice: by the SIFT machine and by the MCP server. They should match."""
     def count(rows): return collections.Counter((r["agent"], r["tool"], r["args_sha256"]) for r in rows)
     server = count(r for r in lines(data_dir() / "audit" / a.case / "mcp.jsonl") if r.get("event") == "asked")
     sift, own_challenges = [], []
-    for path in sorted((data_dir() / "audit/sift").glob("*.log")):
-        for line in path.read_text(errors="replace").splitlines():
-            if " rir-agent: {" not in line and " rir-agent {" not in line:
-                continue
-            r = json.loads(line[line.index("{"):])
-            if r["event"] == "PreToolUse" and r["case"] == a.case and r["tool"].startswith("mcp__rocketir__"):
-                sift.append({**r, "tool": r["tool"].removeprefix("mcp__rocketir__")})
-                if r["tool"].endswith("__challenge_finding") and r.get("subagent") != "finding-skeptic":
-                    own_challenges.append(r)
+    for r in records.sift_lines(data_dir() / "audit", a.case):
+        if r["event"] == "PreToolUse" and r["tool"].startswith("mcp__rocketir__") and not r.get("refused"):
+            sift.append({**r, "tool": r["tool"].removeprefix("mcp__rocketir__")})
+            if r["tool"].endswith("__challenge_finding") and r.get("subagent") != "finding-skeptic":
+                own_challenges.append(r)
     for r in own_challenges:
         print(f"NOT THE SKEPTIC: {r['agent']}'s own agent recorded a challenge at {r['at'][:16]}: {r['input'][:160]}")
     outside, unsent = server - count(sift), count(sift) - server
@@ -412,8 +452,9 @@ def main() -> int:
     p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
     p.add_argument("--hours", type=float, default=72); p.set_defaults(run=agent)
     p = sub.add_parser("shut-off"); p.add_argument("case"); p.add_argument("name", nargs="?"); p.set_defaults(run=shut_off)
-    for c, f in (("agents", agents), ("logs", logs), ("questions", questions), ("findings", findings), ("crosscheck", crosscheck)):
+    for c, f in (("agents", agents), ("logs", logs), ("questions", questions), ("findings", findings), ("usage", usage), ("crosscheck", crosscheck)):
         p = sub.add_parser(c); p.add_argument("case"); p.set_defaults(run=f)
+    p = sub.add_parser("checklist"); p.add_argument("case"); p.add_argument("--skip", metavar="ITEM", help="close it yourself, e.g. Q2 or WS-07.E01"); p.add_argument("--why"); p.add_argument("--by"); p.set_defaults(run=checklist)
     p = sub.add_parser("evidence"); p.add_argument("case"); p.add_argument("do", nargs="?", choices=("add", "verify")); p.add_argument("--by")
     p.add_argument("--acquired", action="append", default=[], metavar="FILE=HASH"); p.set_defaults(run=evidence)
     p = sub.add_parser("briefing"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--file"); p.set_defaults(run=briefing)

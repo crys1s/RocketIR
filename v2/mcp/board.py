@@ -181,6 +181,15 @@ def announce(case: str, person: str, text: str) -> None:
     add(case, "messages", {"id": f"M-{uuid.uuid4().hex[:8]}", "at": now(), "from": f"investigator {person}", "to": "team", "text": text, "refs": [], "about": None, "verified_person": True})
 
 
+# ── what has to be closed before the report ───────────────────────────────────
+
+def close(item: dict, result: str, summary: str, found: list[str], searches: list[dict]) -> dict:
+    case, me = caller()
+    with lock:
+        keep_reasoning(case, me, f"Closed {item['item']}, {result.replace('_', ' ')}" + (f": {item['text']}" if item["kind"] == "question" else ""), why=summary, findings=found, searches=[s["audit_id"] for s in searches])
+        return add(case, "closed", {"kind": item["kind"], "text": item["text"], "result": result, "summary": summary, "findings": found, "searches": searches, "by": f"{me}'s agent", "at": now()})
+
+
 # ── leads ────────────────────────────────────────────────────────────────────
 
 def leads(case: str) -> list[dict]:

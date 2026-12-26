@@ -47,7 +47,7 @@ mcp = MCPServer(
         "Search for the other tools by name when you need them. Hunt: rare_values, programs_run, file_activity, user_activity, logons, "
         "process_executions, persistence_changes, hayabusa_alerts, timeline_around, search_events. Look closer: describe_data, get_record, get_run, "
         "export_dataset. New logs: try_log_format, load_log. Findings: record_finding, revise_finding, challenge_finding, review_finding, ask_to_log, "
-        "list_findings. Starting: use_index (only if evidence is already in an OpenSearch index), start_case. Decisions: ask_approval, log_reasoning. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
+        "list_findings. Starting: use_index (only if evidence is already in an OpenSearch index), start_case. Decisions: ask_approval, log_reasoning. Finishing: close_item for every question and host, then draft_text. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
 
 
 START_WITH = {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"}      # sent up front; the client fetches the rest when needed
@@ -256,7 +256,7 @@ def case_status() -> dict:
             "hayabusa": h.get("hayabusa", {}).get("levels") or h.get("hayabusa", {}).get("status", "not_provided"),
             "problems": h.get("problems", []), "warnings": h.get("warnings", [])}
     others = policy.other_logs(case)
-    return {**team, "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
+    return {**team, "still_open": records.still_open(to_close(case)), "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
             "evidence_integrity": policy.integrity(case), "other_logs": {k: v for k, v in others.items() if v["status"] != "not_loaded"},
             "files_nobody_has_read": dict([(k, {"bytes": v["bytes"]}) for k, v in others.items() if v["status"] == "not_loaded"][:100]),
             "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
@@ -860,6 +860,45 @@ def start_case(triggered_by: Told = None, suspected: Told = None,
             "next": "Show this list to your investigator in chat, in full, with what is missing and not loaded. Then stop. They say go in rir-ok, and the answer arrives through read_messages."}
 
 
+def to_close(case: str) -> list[dict]:
+    try:
+        m = manifest()
+    except NotReady:
+        m = {"hosts": {}, "logs": {}}
+    return records.checklist(case, m, m["logs"])
+
+
+@tool(ADD)
+def close_item(item: Annotated[str, Field(description="A question number such as Q1, or an evidence name, from still_open in case_status")],
+               result: Annotated[Literal["answered", "no_sign", "not_possible"], Field(description=(
+                   "answered: a question has its answer, or this host has findings. no_sign: you looked and found nothing that matters. not_possible: it can't be answered or examined, and why"))],
+               summary: Annotated[str, Field(min_length=20, max_length=1500, description="The answer in plain words, with how sure you are. For a host: what you looked at, what you found, what you couldn't see")],
+               findings: Annotated[list[str], Field(max_length=20, description="Ids of the findings this rests on")] = [],
+               searches: Annotated[list[str], Field(max_length=30, description="audit_ids of the searches this rests on. A host needs at least one that looked at that host alone")] = []) -> dict:
+    """Close one question or one host. The report can't be written while any is open. Do it as you finish each, not all at the end.
+    Closing it again replaces the earlier entry."""
+    case, _ = caller()
+    items = {i["item"]: i for i in to_close(case)}
+    if item not in items:
+        raise Refused(f"No item {item!r}. On this case: {', '.join(items) or 'none'}")
+    it, tested = items[item], check_searches(case, searches)
+    known = {f["id"]: f for f in records.findings(case)}
+    if bad := [f for f in findings if f not in known]:
+        raise Refused(f"No finding {bad[0]!r} on this case.")
+    if gone := [f for f in findings if known[f]["state"] == "DECLINED"]:
+        raise Refused(f"{gone[0]} was declined by {known[gone[0]]['decided_by']}, so nothing can rest on it.")
+    if result != "not_possible":
+        if result == "answered" and not findings:
+            raise Refused("answered needs the findings it rests on. Record one first, or use no_sign.")
+        if result == "no_sign" and not searches:
+            raise Refused("no_sign needs the searches that would have shown it.")
+        if it["kind"] == "evidence" and not any(s["args"].get("image") == it["text"] for s in tested):
+            raise Refused(f"Cite at least one search of {it['text']} alone, with image set to it. A search across all hosts doesn't show you looked at this one.")
+    board.close(it, result, summary, findings, tested)
+    left = records.still_open(to_close(case))
+    return {"status": "ok", "closed": item, "still_open": left, "next": "" if left else "Everything is closed. The report can be written once your investigator has decided on the findings."}
+
+
 @tool(ADD)
 def draft_text(kind: Annotated[Literal["summary"], Field(description="The report's opening, from logged findings only")],
                text: Annotated[str, Field(min_length=40, max_length=6000)]) -> dict:
@@ -867,6 +906,8 @@ def draft_text(kind: Annotated[Literal["summary"], Field(description="The report
     are, and what is unknown."""
     if not any(f["state"] == "LOGGED" for f in records.findings(caller()[0])):
         raise Refused("There are no logged findings to summarize yet.")
+    if left := records.still_open(to_close(caller()[0])):
+        raise Refused(f"{len(left)} item(s) are still open: {'; '.join(left[:10])}. Close each with close_item first.")
     q = board.ask_person({"question": f"Use this as the case's {kind}?", "reason": "It is saved only if you approve it", "draft": {"kind": kind, "text": text}})
     return {"status": "waiting", "question_id": q["id"], "tell_the_investigator": f"The {kind} is ready to check. Run rir-ok in your own terminal."}
 
