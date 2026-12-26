@@ -149,7 +149,8 @@ class Stub:
             if self.refuse and self.refuse(d):
                 items.append({"index": {"_id": key, "status": 400, "error": {"type": "mapper_parsing_exception"}}}); continue
             self.check(d)
+            old = key in self.docs
             if self.lose: self.lose -= 1
             else: self.docs[key] = d
-            items.append({"index": {"_id": key, "status": 201, "result": "created"}})
+            items.append({"index": {"_id": key, "status": 200 if old else 201, "result": "updated" if old else "created"}})
         return {"errors": any(i["index"]["status"] >= 300 for i in items), "items": items}

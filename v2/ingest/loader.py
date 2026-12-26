@@ -18,6 +18,7 @@ from pathlib import Path
 
 from opensearchpy import helpers
 
+import existing
 from formats import BadFormat, Format, Keep
 from hostmap import sha256
 from ingest import connect, doc_id, ensure_index, save
@@ -272,8 +273,8 @@ def notice_files(case: str) -> None:
 
 def do(client, r: dict, out: Path) -> None:
     try:
-        result = answer(client, r)
-    except BadFormat as e:
+        result = existing.look(r) if r["mode"] == "index-look" else existing.load(client, r) if r["mode"] == "index-load" else answer(client, r)
+    except (BadFormat, existing.CantUse) as e:
         result = {"status": "needs_work", "problems": [str(e)]}
     except Exception as e:
         print(f"{r['id']}: {e!r}", file=sys.stderr, flush=True)
@@ -305,7 +306,7 @@ def work(client, beside: dict | None = None) -> int:
             if out.exists() or (beside and out in beside):
                 continue
             answers.mkdir(parents=True, exist_ok=True)
-            if beside is None or r["mode"] == "try":
+            if beside is None or r["mode"] in ("try", "index-look"):
                 do(client, r, out)
             elif not beside:
                 beside[out] = multiprocessing.get_context("spawn").Process(target=load_beside, args=(r, out))

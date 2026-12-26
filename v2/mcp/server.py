@@ -47,7 +47,7 @@ mcp = MCPServer(
         "Search for the other tools by name when you need them. Hunt: rare_values, programs_run, file_activity, user_activity, logons, "
         "process_executions, persistence_changes, hayabusa_alerts, timeline_around, search_events. Look closer: describe_data, get_record, get_run, "
         "export_dataset. New logs: try_log_format, load_log. Findings: record_finding, revise_finding, challenge_finding, review_finding, ask_to_log, "
-        "list_findings. Starting: start_case. Decisions: ask_approval, log_reasoning. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
+        "list_findings. Starting: use_index (only if evidence is already in an OpenSearch index), start_case. Decisions: ask_approval, log_reasoning. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
 
 
 START_WITH = {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"}      # sent up front; the client fetches the rest when needed
@@ -743,6 +743,30 @@ def load_log(format_id: str, why: Annotated[str, Field(min_length=20, max_length
 
 
 @tool(ADD)
+def use_index(index: Annotated[str, Field(min_length=1, max_length=200, description="The exact name your investigator gave you")],
+              all_from: Annotated[str | None, Field(description="Only if they say the whole index is one machine: its evidence file, e.g. DC01.E01. Otherwise records are matched by the image or computer they name")] = None) -> dict:
+    """Start from evidence that is already in OpenSearch, made with psort, Timesketch or Winlogbeat. Use it when your investigator names an
+    index, before start_case. It shows what is inside, asks them, then copies it into this case and checks that nothing was lost. The
+    original index isn't changed. Call it again with the same name to see how it is going."""
+    case, _ = caller()
+    mine = next((q for q in reversed(board.questions(case)) if (x := q.get("index")) and (x["index"], x["all_from"]) == (index, all_from) and not (q["answer"] and q["answer"]["ok"] is False)), None)
+    if mine and mine["answer"]:
+        out = policy.STATE / case / "formats" / f"{mine['index']['id']}-index-load.json"
+        return ({**json.loads(out.read_text()), "next": "Call start_case, so your investigator can check the evidence list."} if out.exists()
+                else {"status": "loading", "note": "Approved and copying. Call this again, or case_status, in a minute."})
+    if mine is None:
+        request = {"id": f"I-{uuid.uuid4().hex[:8]}", "index": index, "all_from": all_from}
+        got = hand_to_loader("index-look", request, WAIT)
+        if got is None:
+            raise Broke(f"The loader gave no answer to {request['id']} within {WAIT:g} seconds")
+        if got["status"] != "fits":
+            return {**got, "next": "Tell your investigator exactly this. Don't guess at another index name."}
+        mine = board.ask_person({"question": f"Use the existing index {index}, {got['records']:,} records?", "reason": "It is copied into this case. The original isn't changed.", "index": {**request, "found": got}})
+    return {"status": "waiting", "question_id": mine["id"], "found": mine["index"]["found"],
+            "tell_the_investigator": "Show them the machines, dates and warnings found, and which evidence file each was matched to. To decide, they run rir-ok in their own terminal."}
+
+
+@tool(ADD)
 def ask_investigator(question: Annotated[str, Field(min_length=10, max_length=1000, description="One question, in plain words")],
                      why_unsure: Annotated[str, Field(min_length=10, max_length=1500, description="What you know, what you don't, and what depends on it")],
                      options: Annotated[list[str], Field(max_length=5, description="The choices you see")] = [],
@@ -1328,6 +1352,9 @@ async def answers(request):
             asked = next(x for x in board.lines(case, "formats") if x["id"] == q["format_id"] and x["mode"] == "try")
             with board.lock:
                 board.add(case, "formats", {**{k: asked[k] for k in ("id", "file", "files", "format", "keep", "by")}, "mode": "load", "why": q["reason"], "approved_by": who, "at": now()})
+        if (x := q.get("index")) and want.ok:                      # exactly the index that was shown
+            with board.lock:
+                board.add(case, "formats", {**{k: x[k] for k in ("id", "index", "all_from")}, "mode": "index-load", "by": q["agent"], "approved_by": who, "at": now()})
     except ValidationError:
         return JSONResponse({"error": "Bad request"}, 400)
     except Refused as x:

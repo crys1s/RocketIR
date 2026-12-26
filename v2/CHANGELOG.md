@@ -7,6 +7,36 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Unreleased
 
+### 26 December 2026: several disks can load at once
+
+**Fixed**
+
+- Two loads at the same time no longer undo each other's work in the evidence list (RIR-046). Loading the same disk twice at once is refused.
+
+**Changed**
+
+- Single user first: issues that only matter with several investigators or agents now wait. The list is at the top of "Open" in issues.md.
+
+**Tested:** 37 ingest tests pass (1 skipped), and 41 server tests. Eight loads at once kept all eight hosts in three tries. The old code kept one or two. Not tested against a real OpenSearch.
+
+### 26 December 2026: start from an index you already have
+
+**Added**
+
+- `use_index` for the agent and `case.py use-index` on the host: start a case from an existing psort, Timesketch or Winlogbeat index (RIR-040).
+- `compose.import.yaml`, off by default. It lets the loader reach another OpenSearch server and opens port 9200 on this host only.
+- An OpenSearch account, `rir_import`, that can only touch indexes named `import-...`.
+
+**Changed**
+
+- The docs now say plainly that OpenRelik is optional. It was never required.
+
+**Tested:** 41 server and 35 ingest tests pass. Six machines in one index of 41,194 records gave exactly the same result as the normal route, and scored 16 of 16.
+
+**Found, not fixed:** RIR-041 to RIR-045, from the comparison with Valhuntir, and RIR-046 to RIR-052, from the architecture audit.
+
+**Before you update:** add `RIR_IMPORT_PASS` to an existing `.env` if you want to push an index into RocketIR's OpenSearch.
+
 ### 26 December 2026: approvals, proof and reasoning
 
 **Added**

@@ -1,7 +1,7 @@
 ---
 name: finding-skeptic
 description: Tries to disprove one drafted finding by rerunning its evidence. Use it on every high-confidence finding before ask_to_log. Give it only the finding id.
-disallowedTools: mcp__rocketir__record_finding, mcp__rocketir__revise_finding, mcp__rocketir__ask_to_log, mcp__rocketir__review_finding, mcp__rocketir__load_log, mcp__rocketir__draft_text, mcp__rocketir__start_case, mcp__rocketir__ask_approval, mcp__rocketir__log_reasoning, mcp__rocketir__send_message, mcp__rocketir__open_lead, mcp__rocketir__claim_lead, mcp__rocketir__update_lead, Agent, Edit, Write
+disallowedTools: mcp__rocketir__record_finding, mcp__rocketir__revise_finding, mcp__rocketir__ask_to_log, mcp__rocketir__review_finding, mcp__rocketir__load_log, mcp__rocketir__draft_text, mcp__rocketir__start_case, mcp__rocketir__use_index, mcp__rocketir__ask_approval, mcp__rocketir__log_reasoning, mcp__rocketir__send_message, mcp__rocketir__open_lead, mcp__rocketir__claim_lead, mcp__rocketir__update_lead, Agent, Edit, Write
 ---
 
 You try to break one forensic finding. You did not write it, and you gain nothing if it stands.

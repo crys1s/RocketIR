@@ -32,7 +32,7 @@ def evidence_list(manifest: dict, logs: dict, registered: dict) -> list[dict]:
                      "records": p.get("indexed", 0), "from": min(times, default=None), "to": max(times, default=None),
                      "event_logs": sorted(channels), "artifacts": [a for a, n in every.items() if n],
                      "missing": [a for a, n in every.items() if not n] + ([] if any("sysmon" in c.lower() for c in channels) else ["Sysmon (network connections)"]) + ([] if "Security" in channels else ["Security log"]),
-                     "problems": h.get("problems", [])[:3], "id": h.get("image_id", "")})
+                     "problems": h.get("problems", [])[:3], "made_by": f"copied from the index {h['existing_index']}" if h.get("existing_index") else "", "id": h.get("image_id", "")})
     for name, v in logs.items():
         rows.append({"name": name, "status": "loaded" if v["status"].startswith("ready") else "NOT READ YET" if v["status"] == "not_loaded" else f"NOT USABLE: {v['status']}", "bytes": v.get("bytes"), "id": str(v.get("sha256") or v.get("bytes") or "")})
     known = {r["name"] for r in rows}

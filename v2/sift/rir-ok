@@ -120,6 +120,8 @@ for q in [] if wanted else answer.get("questions", []):
                 show("  lacks", ", ".join(r["missing"]))
             for x in r.get("problems", []):
                 show("  problem", x)
+            if r.get("made_by"):
+                show("  source", r["made_by"])
             if "unchanged" not in r["integrity"]:
                 show("  hash", r["integrity"])
         a = ""
@@ -137,6 +139,18 @@ for q in [] if wanted else answer.get("questions", []):
         if a == "s":
             continue
         body = {"id": q["id"], "ok": a == "y", "text": "" if a == "y" else input("  What should change? ")}
+    elif found := (q.get("index") or {}).get("found"):
+        show("Index", f"{found['index']}: {found['records']:,} records, {found['from'] or 'no time'} to {found['to'] or 'no time'}")
+        for h in found["hosts"]:
+            show("Machine", f"{h['evidence']}: {h['records_seen']:,} records" + (f", named {', '.join(h['computer_names'])}" if h["computer_names"] else "") + ("" if h["has_evidence_file"] else ". NO MATCHING EVIDENCE FILE"))
+        for w in found["warnings"]:
+            show("Warning", w)
+        a = ""
+        while a not in ("y", "n", "s"):
+            a = input("  Copy it into this case? [y]es, [n]o, [s]kip: ").strip().lower()[:1]
+        if a == "s":
+            continue
+        body = {"id": q["id"], "ok": a == "y", "text": "" if a == "y" else input("  What should it do instead? ")}
     elif load := q.get("load"):
         size = load["size"]
         many = load.get("files", [])

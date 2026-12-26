@@ -61,6 +61,8 @@ limit that asks you to narrow, and an error in a script you wrote (fix the scrip
 ## Starting a case
 Nothing is analyzed before your investigator has seen the full evidence list and said
 go. The server holds back searches; hold yourself back from /evidence too.
+0. If they say the evidence is already in OpenSearch and give an index name, call
+   use_index first and show them what it found. No other processing is needed.
 1. Read the description. Ask only for what it doesn't tell you, one question at a time:
    what triggered this, what they suspect, what they want answered. "I don't know" is a
    fine answer: leave it out. Ask "standard or comprehensive?" only if they didn't say.

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import csv
+import fcntl
 import gzip
 import hashlib
 import ipaddress
@@ -477,6 +479,31 @@ def save(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def change(path: Path, case: str, index: str, fn) -> dict:
+    """Apply fn to the manifest as it is now. Several loads can run at once, so never write back a copy read earlier."""
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        m = json.loads(path.read_text()) if path.exists() else {"case": case, "hosts": {}}
+        if m["case"] != case:
+            raise IngestError(f"{path} belongs to case {m['case']!r}")
+        m["index"] = index
+        fn(m)
+        save(path, m)
+    return m
+
+
+@contextlib.contextmanager
+def only_loader(path: Path, label: str):
+    """True if nobody else is loading this host. The lock goes away with the process, so a crash can't block a rerun."""
+    with open(path.with_name(f"load-{hashlib.sha256(label.encode()).hexdigest()[:16]}.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def connect(insecure: bool) -> OpenSearch:
     try:
         url, auth = os.environ["OPENSEARCH_URL"], (os.environ["OPENSEARCH_USER"], os.environ["OPENSEARCH_PASS"])
@@ -525,36 +552,39 @@ def run(client, case: str, host_map: dict, manifest_path: Path, only: str | None
         raise IngestError(f"No image called {only!r} in the host map")
     index = f"rir-{case}"
     ensure_index(client, index)
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"case": case, "hosts": {}}
-    if manifest["case"] != case:
-        raise IngestError(f"{manifest_path} belongs to case {manifest['case']!r}")
-    manifest["index"] = index
-    for i in host_map["images"]:
-        manifest["hosts"].setdefault(i["label"], {"status": "not_ingested", "image_id": i["image_id"]})
+
+    def known(m):
+        for i in host_map["images"]:
+            m["hosts"].setdefault(i["label"], {"status": "not_ingested", "image_id": i["image_id"]})
+
+    def put(label, host): change(manifest_path, case, index, lambda m: m["hosts"].update({label: host}))
+    change(manifest_path, case, index, known)
 
     good = True
     for image in images:
-        run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
-        # Written first, so a crash can never leave a host looking ready.
-        manifest["hosts"][image["label"]] = {"status": "ingesting", "image_id": image["image_id"], "run_id": run_id}
-        save(manifest_path, manifest)
-        rejects = manifest_path.with_name(f"rejects-{run_id}.jsonl.gz")
-        host = ingest_host(client, index, image, run_id, rejects, replace, max_missing)
-        if any(host[s].get("invalid") or host[s].get("rejected") for s in ("plaso", "hayabusa")):
-            host["rejects_file"] = str(rejects)
-        else:
-            rejects.unlink()
-        check_evidence(image["label"], image["image_id"], host, case)
-        manifest["hosts"][image["label"]] = host
-        save(manifest_path, manifest)
+        with only_loader(manifest_path, image["label"]) as mine:
+            if not mine:
+                print(f"{image['label']}: another load of this host is still running, so this one left it alone")
+                good = False
+                continue
+            run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+            # Written first, so a crash can never leave a host looking ready.
+            put(image["label"], {"status": "ingesting", "image_id": image["image_id"], "run_id": run_id})
+            rejects = manifest_path.with_name(f"rejects-{run_id}.jsonl.gz")
+            host = ingest_host(client, index, image, run_id, rejects, replace, max_missing)
+            if any(host[s].get("invalid") or host[s].get("rejected") for s in ("plaso", "hayabusa")):
+                host["rejects_file"] = str(rejects)
+            else:
+                rejects.unlink()
+            check_evidence(image["label"], image["image_id"], host, case)
+            put(image["label"], host)
         good &= host["status"] != "failed"
         print(f"{image['label']}: {host['status']}")
         for p in host["problems"]:
             print(f"  PROBLEM  {p}")
         for w in host["warnings"]:
             print(f"  warning  {w}")
-    manifest["clocks"] = compare_clocks(manifest, manifest_path.parent)
-    save(manifest_path, manifest)
+    manifest = change(manifest_path, case, index, lambda m: m.update(clocks=compare_clocks(m, manifest_path.parent)))
     for m in manifest["clocks"]["measured"]:
         if abs(m["ahead_seconds"]) >= 5:
             print(f"  CLOCK    {m['host']} ran {m['ahead_seconds']} s ahead of {m['compared_with']}, {m['from']} to {m['to']}")

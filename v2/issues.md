@@ -139,7 +139,28 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Cause:** `ingest/tests/stub.py` knew only "at or before" and "at or after", and crashed on the others.
 - **Fix:** it knows all four.
 
+### RIR-040 A case couldn't start from an existing index (medium)
+
+- **Seen:** the server reads only indexes its own ingest made. An index from psort or Timesketch couldn't be used, even with the evidence files in place.
+- **Cause:** searches depend on RocketIR's field names, a manifest for each host and a case-only index name.
+- **Fix:** `use_index` and `case.py use-index` copy the records in through the normal ingest code, after a person approves (`ingest/existing.py`).
+- **Checked:** 41,194 records from six machines in one index gave the same records, logs and clocks as the normal route.
+- **Remaining limit:** it can't tell what the earlier processing left out. Not yet tried against a real OpenSearch or Timesketch server.
+- **Test:** `test_existing_index`
+
+### RIR-046 Two loads at once lost a host (high)
+
+- **Seen:** with two ingests overlapping, the host that finished first went back to `not_ingested` although its records were indexed. With eight at once, only one or two of eight stayed ready.
+- **Cause:** `run()` in `ingest/ingest.py` read `manifest.json` once at the start and wrote its own copy back at each step.
+- **Risk:** the agent is told a host was never loaded, or an investigator loads it again.
+- **Fix:** `change()` locks the file and rereads it before every write, and `ingest/existing.py` uses the same function. `only_loader()` also stops two runs loading the same host at once. Its lock ends with the process, so a crash can't block a rerun.
+- **Remaining limit:** the locks work between containers on one machine, not on a shared network folder.
+- **Test:** `test_two_loads_at_once`, `test_existing_index_beside_a_load`
+
 ## Open
+
+**Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
+These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR-017, RIR-018, RIR-049. RIR-011 stays, because an agent faking its own review matters with one user too.
 
 ### From the code review, 25 December 2026
 
@@ -149,7 +170,7 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 | RIR-011 | high | The skeptic uses the main agent's token, so an agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | RIR-012 | high | Approvals aren't signed. Root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | RIR-013 | medium | The agent can read its own token, which could end up in the model's context | A local helper that adds the token |
-| RIR-014 | medium | One access level for all 35 tools, valid 72 hours by default | Narrower, shorter tokens |
+| RIR-014 | medium | One access level for all 36 tools, valid 72 hours by default | Narrower, shorter tokens |
 | RIR-015 | medium | Issuing and shutting off agents isn't logged | An identity log |
 | RIR-016 | medium | Names given to `case.py --by` aren't checked. No SSO or MFA | Real sign-in on the host |
 | RIR-017 | medium | One database account reads every case, so only server code keeps cases apart | An account per case |
@@ -179,5 +200,26 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
 | RIR-039 | medium | Nobody knows how often a real model will stop to ask. Too many stops slow a case and teach people to press yes without reading | Count stops and answers per case in the model test, then drop the kinds that are always approved |
+
+### From the Valhuntir comparison and gap map, 26 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-041 | high | Nobody has measured whether instructions planted in evidence change what a real model does | Plant some in lab cases and count how often they work |
+| RIR-042 | high | A pause stops searches, but the agent's shell keeps working | Freeze the agent's processes during a pause |
+| RIR-043 | medium | No threat intel and no list of known-good Windows files, so the agent relies on the model's memory. Valhuntir has both | A Windows baseline first, then MISP or OpenCTI |
+| RIR-044 | medium | No YARA, Velociraptor or Zimmerman tools. Valhuntir has them | YARA first |
+| RIR-045 | low | Findings can only be reviewed in a terminal. Valhuntir has a browser screen | A small review page |
+
+### From the architecture audit, 26 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-047 | medium | `host/process.sh` uses the plaso image tag `latest` unless `PLASO_VERSION` is set, and most Python packages have a version range, so results may differ between installs | Pin versions, and store the plaso version with each host |
+| RIR-048 | medium | On Anthropic, neither the model nor the effort level is set, and no finding or log names the model that produced it | Set both per agent, and save them with every finding |
+| RIR-049 | medium | Entries in the audit logs aren't linked, so an edit or a cut inside one log shows only when `crosscheck` compares it with the others | Put the previous entry's hash in each entry |
+| RIR-050 | medium | No backup or restore for the index, findings, approvals or custody records | A backup command with a tested restore |
+| RIR-051 | low | RocketIR's containers don't check OpenSearch's certificate (`OPENSEARCH_VERIFY: "false"`). They share a private network, so the risk is small until the database moves | Give the containers the certificate and check it |
+| RIR-052 | low | No tests run on GitHub, so a push can break something unnoticed | Run the unit tests and the playbook check on every push |
 
 Parts never tested are listed under "Not tested yet" in the [README](README.md).

@@ -26,6 +26,8 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-036 | The agent's reasoning was lost in long sessions | It's saved in forensic_reasoning.md |
 | RIR-037 | Facts and guesses looked the same | Each claim is marked as recorded, indicated or inferred |
 | RIR-038 | Our stand-in test database crashed on a normal time filter | It handles it |
+| RIR-040 | You couldn't start from evidence already in OpenSearch | Give the agent the index name, approve it, and it starts from there |
+| RIR-046 | Loading two disks at the same time made RocketIR forget one of them | You can load several at once. Loading the same disk twice at once is refused |
 
 ## Still open
 
@@ -33,17 +35,11 @@ A short version of [issues.md](issues.md), with the same numbers.
 
 | Issue | What is wrong |
 |---|---|
-| RIR-010 | Any investigator can approve any finding, even a weak one nobody checked |
 | RIR-011 | The agent could pretend its work was checked by a second agent |
-| RIR-012 | Someone with full control of the server could change an approval without being noticed |
-| RIR-013 | The agent can see its own access key |
-| RIR-014 | Every agent can use every tool, for three days at a time |
-| RIR-015 | There's no record of who was given access, or when |
-| RIR-016 | The system trusts whatever name you type on the server |
-| RIR-017 | One database login can read every case |
-| RIR-018 | Another machine on the lab network could send false activity logs |
 | RIR-019 | We don't know yet how well a real AI model investigates |
 | RIR-030 | Nothing checks that every question you asked was answered, or every computer was looked at |
+| RIR-041 | We haven't tested whether text planted by an attacker can mislead the agent |
+| RIR-042 | When the agent is paused, its command line still works |
 
 **Cost, speed and clarity**
 
@@ -57,3 +53,32 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-026 | Similar alerts aren't grouped, and long ones are cut short |
 | RIR-027 | Searching for a very short file name returns unrelated files |
 | RIR-039 | The agent may stop to ask too often. We need a real model to find out |
+| RIR-043 | It has no threat intel or list of normal Windows files to compare against |
+| RIR-044 | It works with fewer forensic tools than Valhuntir |
+| RIR-045 | You can only review findings in a terminal |
+
+**From the architecture audit**
+
+| Issue | What is wrong |
+|---|---|
+| RIR-047 | Some tools update on their own, so the same disk could give slightly different results later |
+| RIR-048 | A finding doesn't say which AI model wrote it |
+| RIR-050 | There is no backup |
+| RIR-051 | Our own services don't check they're talking to the real database. The risk is small while they share a private network |
+| RIR-052 | Nothing tests a change automatically before it's on GitHub |
+
+**Later, when several people or agents use it**
+
+We're making it work well for one person first.
+
+| Issue | What is wrong |
+|---|---|
+| RIR-010 | Any investigator can approve any finding, even a weak one nobody checked |
+| RIR-012 | Someone with full control of the server could change an approval without being noticed |
+| RIR-013 | The agent can see its own access key |
+| RIR-014 | Every agent can use every tool, for three days at a time |
+| RIR-015 | There's no record of who was given access, or when |
+| RIR-016 | The system trusts whatever name you type on the server |
+| RIR-017 | One database login can read every case |
+| RIR-018 | Another machine on the lab network could send false activity logs |
+| RIR-049 | Someone with admin access could edit a log, and only comparing it with the other logs would show it |

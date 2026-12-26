@@ -13,6 +13,7 @@
   case.py evidence  <case>                               what was recorded, and who checked it when
   case.py briefing  <case> [--by NAME --file TEXT]       show or set what the agents should work on
   case.py go-ahead  <case> [--by NAME --depth DEPTH]     show the evidence list, and let analysis start
+  case.py use-index <case> <index> --by NAME            start from an OpenSearch index you already have
   case.py findings  <case>                               the case's findings, then drafts
   case.py crosscheck <case>                              compare the agents' logs with the server's
 """
@@ -309,6 +310,40 @@ def go_ahead(a):
     print(f"\nGo-ahead: {g['by']}, {g['at'][:16]}, {g['depth']} depth." + (f" Changed since: {', '.join(new)}" if (new := records.new_since(g, rows)) else "") if g else f"\nNo go-ahead yet. To give it: case.py go-ahead {a.case} --by NAME")
 
 
+def use_index(a):
+    """Look at an existing index, show what is in it, and copy it into the case after a yes."""
+    known(a.case)
+    folder, out = data_dir() / "findings" / a.case, data_dir() / "state" / a.case / "formats"
+    request = {"id": f"I-{secrets.token_hex(4)}", "index": a.index, "all_from": a.all_from, "by": a.by}
+
+    def send(mode, wait):
+        folder.mkdir(exist_ok=True)
+        with open(folder / "formats.jsonl", "a") as f:
+            f.write(json.dumps({**request, "mode": mode, "approved_by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+        if os.geteuid() == 0:
+            for p in (folder, folder / "formats.jsonl"):
+                os.chown(p, (data_dir() / "findings").stat().st_uid, (data_dir() / "findings").stat().st_gid)
+        path, end = out / f"{request['id']}-{mode}.json", time.monotonic() + wait
+        while not path.exists():
+            if time.monotonic() > end:
+                sys.exit("No answer from the loader. Is it running? docker compose ps loader")
+            time.sleep(0.3)
+        return json.loads(path.read_text())
+    got = send("index-look", 120)
+    if got["status"] != "fits":
+        sys.exit(plain("\n".join(got["problems"])))
+    print(plain(f"{got['index']}: {got['records']:,} records, {got['from']} to {got['to']}"))
+    for h in got["hosts"]:
+        print(plain(f"  {h['evidence']}: {h['records_seen']:,} records, named {', '.join(h['computer_names']) or '-'}" + ("" if h["has_evidence_file"] else "  NO MATCHING EVIDENCE FILE")))
+    for w in got["warnings"]:
+        print(plain(f"  warning  {w}"))
+    if input("Copy it into this case? [y/N] ").strip().lower() != "y":
+        return print("Nothing was copied.")
+    done = send("index-load", 7 * 86400)
+    print(plain(f"{done['status']}: {done.get('records', 0):,} records\n" + "\n".join(f"  {k}: {v}" for k, v in done.get("hosts", {}).items()) + "".join(f"\n  PROBLEM  {p}" for p in done["problems"])))
+    return 0 if done["status"] == "loaded" else 1
+
+
 def briefing(a):
     known(a.case)
     records.ROOT = data_dir() / "findings"
@@ -382,6 +417,7 @@ def main() -> int:
     p = sub.add_parser("evidence"); p.add_argument("case"); p.add_argument("do", nargs="?", choices=("add", "verify")); p.add_argument("--by")
     p.add_argument("--acquired", action="append", default=[], metavar="FILE=HASH"); p.set_defaults(run=evidence)
     p = sub.add_parser("briefing"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--file"); p.set_defaults(run=briefing)
+    p = sub.add_parser("use-index"); p.add_argument("case"); p.add_argument("index"); p.add_argument("--by", required=True); p.add_argument("--all-from", metavar="FILE", help="the whole index is this one evidence file"); p.set_defaults(run=use_index)
     p = sub.add_parser("go-ahead"); p.add_argument("case"); p.add_argument("--by"); p.add_argument("--depth", choices=("standard", "comprehensive"), default="standard"); p.set_defaults(run=go_ahead)
     a = ap.parse_args()
     if getattr(a, "case", None) and not re.fullmatch(CASE, a.case):

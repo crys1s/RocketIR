@@ -449,6 +449,44 @@ class T(unittest.TestCase):
         ref = self.call("logons", logon_type=10)["rows"][0]["ref"]; f = self.finding(refs=[ref])["id"]
         self.assertIn("why_this_confidence", self.call("list_findings", id=f)["findings"][0]); self.assertEqual(self.call("list_findings", id="F-none")["status"], "refused")
 
+    def test_existing_index(self):
+        src = Stub(); src.mapping = {"x": {"type": "keyword"}}; self.addCleanup(os.environ.pop, "SOURCE_OPENSEARCH_URL", None); os.environ["SOURCE_OPENSEARCH_URL"] = src.url
+        def psort(e, disk, **k):                                                       # as psort -o opensearch writes it: "-" for no value, the image inside path_spec
+            e = {**e, "datetime": "2020-09-13T12:26:40+00:00", "source_short": "LOG", "tag": [], "username": "-", **k}
+            return {**e, "path_spec": json.dumps({"__type__": "PathSpec", "location": "\\x", "parent": {"__type__": "PathSpec", "location": f"/evidence/{disk}", "type_indicator": "OS"}, "type_indicator": "NTFS"})}
+        on = evtx(1, T0 + 10**6, 4624, data=fields(TargetUserName="Admin", LogonType=10, IpAddress="203.0.113.9"))
+        ran = {"data_type": "windows:registry:bam", "timestamp": T0 + 2 * 10**6, "timestamp_desc": "x", "display_name": "NTFS:\\SYSTEM", "message": "m", "path": "\\Device\\HarddiskVolume3\\Temp\\evil.exe"}
+        src.docs = {"1": psort(on, "PC7.dd", timestamp_desc="Content Modification Time"), "2": psort(on, "PC7.dd", timestamp_desc="Creation Time"), "3": psort(ran, "PC7.dd"), "4": psort(ran, "PC8.dd")}
+        case = run("new", "Evidence is already indexed", "--by", "lionel").strip(); t, k = keys(case, "ivy")
+        (D / f"evidence/{case}").mkdir(parents=True, exist_ok=True); (D / f"evidence/{case}/PC7.E01").write_text("seven"); (D / f"custody/{case}/evidence.json").write_text(json.dumps({"PC7.E01": {"label": "PC7.E01", "status": "unchanged", "ok": True, "bytes": 5, "sha256": "7" * 64}}))
+        for bad in ("*", "a,b", "../x", ".opendistro_security", "A"): r = self.call("use_index", t, index=bad); self.assertEqual(r["status"], "needs_work", bad); self.assertIn("one plain index", r["problems"][0])
+        r = self.call("use_index", t, index="plaso-harbor"); self.assertEqual(r["status"], "waiting", r)
+        got = {h["evidence"]: (h["records_seen"], h["has_evidence_file"]) for h in r["found"]["hosts"]}; self.assertEqual(got, {"PC7.E01": (3, True), "PC8.dd": (1, False)}); self.assertIn("PC8.dd", str(r["found"]["warnings"]))
+        self.assertEqual(self.call("use_index", t, index="plaso-harbor")["question_id"], r["question_id"])                     # asking twice makes one question
+        self.assertEqual(self.web("/answers", t, {"id": r["question_id"], "ok": True})[0], 401); self.assertFalse((D / f"state/{case}/manifest.json").exists())      # nothing is copied without a yes
+        self.assertEqual(self.web("/answers", k, {"id": r["question_id"], "ok": True})[0], 200)
+        for _ in range(80):
+            if (x := self.call("use_index", t, index="plaso-harbor"))["status"] != "loading": break
+            time.sleep(0.1)
+        self.assertEqual((x["status"], x["records"], x["problems"]), ("loaded", 4, []), x); self.assertIn("start_case", x["next"])
+        m = json.loads((D / f"state/{case}/manifest.json").read_text())["hosts"]["PC7.E01"]; self.assertEqual((m["image_id"], m["plaso"]["indexed"], m["plaso"]["repeated"], m["existing_index"], m["approved_by"]), ("7" * 64, 2, 1, "plaso-harbor", "ivy"))
+        self.assertEqual(self.call("logons", t)["status"], "not_ready")                                                        # it still waits for the go-ahead
+        r = self.call("start_case", t, triggered_by="An alert on PC7"); self.assertIn("copied from the index plaso-harbor", str(r["evidence"])); self.web("/answers", k, {"id": r["question_id"], "ok": True, "text": ""})
+        hit = self.call("logons", t); self.assertEqual((hit["total"], hit["rows"][0]["user"], hit["rows"][0]["src_ip"], hit["rows"][0]["image"]), (1, "Admin", "203.0.113.9", "PC7.E01"))
+        self.assertNotIn("user", self.call("programs_run", t, image="PC8.dd")["rows"][0]); self.assertEqual(self.call("logons")["rows"][0]["image"], "DC01.E01")       # other cases can't see it
+        f = self.call("record_finding", t, title="RDP from outside", observation="Admin logged on over RDP", interpretation="Perhaps stolen credentials", confidence="low", why_this_confidence="A single log record shows it", unsure_about="All else", refs=[hit["rows"][0]["ref"]]); self.assertEqual(f["status"], "saved", f)
+        self.assertEqual(len(src.docs), 4)
+        # The same records can't be counted twice, unknown layouts are refused, and one machine can be named by hand.
+        import existing
+        q = {"case": LAB, "id": "I-1", "index": "plaso-harbor", "all_from": None}; os.environ["RIR_EVIDENCE"] = str(D / "evidence")
+        src.docs = {"1": psort(ran, "DC01.E01")}; self.assertRaisesRegex(existing.CantUse, "already loaded", existing.load, OpenSearch(stub.url), q); self.assertEqual(self.call("logons", image="DC01.E01", logon_type=10)["status"], "ok")
+        src.docs = {"1": {"foo": "bar"}}; self.assertRaisesRegex(existing.CantUse, "known layout", existing.look, {**q, "case": case})
+        src.docs = {"1": {"@timestamp": "2020-09-13T12:26:40.000Z", "message": "m", "winlog": {"computer_name": "PC7.lab", "channel": "Security", "event_id": "4624", "record_id": 5, "event_data": {"TargetUserName": "eve", "LogonType": "3", "IpAddress": "10.1.1.1"}}}}
+        self.assertEqual([h["evidence"] for h in existing.look({**q, "case": case})["hosts"]], ["PC7.E01"]); d = existing.convert(src.docs["1"], {"image_id": "i"})[1]; self.assertEqual((d["event_id"], d["user"], d["logon_type"], d["src_ip"], d["channel"]), (4624, "eve", 3, "10.1.1.1", "Security"))
+        self.assertRaisesRegex(existing.CantUse, "isn't an evidence file", existing.look, {**q, "case": case, "all_from": "nope.E01"})
+        del os.environ["SOURCE_OPENSEARCH_URL"]; self.assertRaisesRegex(existing.CantUse, "import-", existing.look, {**q, "index": f"rir-{OTHER}"}); os.environ["SOURCE_OPENSEARCH_URL"] = src.url       # another case's index
+        run("shut-off", case)
+
     def test_silence_is_explained(self):
         t = token(FLEET, "sia")
         for path in ("C:\\ProgramData\\odd.exe", "c:\\programdata\\ODD.exe", "\\\\?\\C:\\ProgramData\\odd.exe", "\\ProgramData\\odd.exe"):

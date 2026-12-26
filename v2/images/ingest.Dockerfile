@@ -4,6 +4,6 @@ RUN useradd --uid ${RIR_UID} --no-create-home rir
 WORKDIR /app
 COPY ingest/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY ingest/hostmap.py ingest/ingest.py ingest/groups.py ingest/clock.py ingest/formats.py ingest/loader.py ingest/memory.py ingest/mapping.json images/ingest-case.sh images/opensearch_accounts.py images/check.py mcp/ownquery.py ./
+COPY ingest/hostmap.py ingest/ingest.py ingest/groups.py ingest/clock.py ingest/formats.py ingest/loader.py ingest/existing.py ingest/memory.py ingest/mapping.json images/ingest-case.sh images/opensearch_accounts.py images/check.py mcp/ownquery.py ./
 USER rir
 ENTRYPOINT ["sh", "/app/ingest-case.sh"]

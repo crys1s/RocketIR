@@ -3,9 +3,10 @@ import gzip, json, os, shutil, sqlite3, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
-import hostmap, ingest
+import existing, hostmap, ingest
 from opensearchpy import OpenSearch
 from stub import Stub
 
@@ -180,6 +181,45 @@ class Ingest(Base):
             with self.assertRaises(KeyboardInterrupt): self.run_it()
         finally: ingest.ingest_host = real
         self.assertEqual(json.loads(self.manifest.read_text())["hosts"]["DC01.E01"]["status"], "ingesting")
+
+    def test_two_loads_at_once(self):
+        """The second load starts and finishes while the first is still running. Neither may undo the other."""
+        self.one([evtx(1)]); self.image("WEB02.E01"); self.timeline("WEB02.jsonl.gz", [evtx(1)]); m, real = self.map_without_names(), ingest.ingest_host
+        load = lambda only: ingest.run(self.client, "lab", m, self.manifest, only)
+        begun = []
+        def slow(client, index, image, *a):
+            begun.append(image["label"])
+            if begun == ["DC01.E01"]:
+                load("WEB02.E01")
+                load("DC01.E01")                                         # the same host twice: must be refused
+            return real(client, index, image, *a)
+        ingest.ingest_host = slow
+        try:
+            with redirect_stdout(StringIO()) as said: load("DC01.E01")
+        finally: ingest.ingest_host = real
+        hosts = json.loads(self.manifest.read_text())["hosts"]
+        for h in ("DC01.E01", "WEB02.E01"):
+            self.assertTrue(hosts[h]["status"].startswith("ready"), (h, hosts[h]["status"]))
+        self.assertEqual(begun, ["DC01.E01", "WEB02.E01"]); self.assertIn("another load of this host", said.getvalue())
+
+    def test_existing_index_beside_a_load(self):
+        """An index load keeps what other loads wrote, and leaves a host alone that one of them is working on."""
+        records = [{**evtx(i), "hostname": h} for h in ("DC01", "WEB02") for i in (1, 2)]
+        class Source:
+            def count(self, **_): return {"count": len(records)}
+        self.image("DC01.E01"); self.image("WEB02.E01")
+        state = self.d / "state"; (state / "lab").mkdir(parents=True); path = state / "lab" / "manifest.json"
+        ingest.change(path, "lab", "rir-lab", lambda m: m["hosts"].update({"FS01.E01": {"status": "ready", "image_id": "f"}}))
+        ask = lambda: existing.load(self.client, {"case": "lab", "index": "import-lab"})
+        hosts = lambda: {k: h["status"] for k, h in json.loads(path.read_text())["hosts"].items()}
+        with (mock.patch.dict(os.environ, RIR_STATE=str(state), RIR_CUSTODY=str(self.d), RIR_EVIDENCE=str(self.d / "none")),
+              mock.patch.object(existing, "source", lambda: (Source(), False)), mock.patch.object(existing.helpers, "scan", lambda *a, **k: [{"_source": r} for r in records])):
+            with ingest.only_loader(path, "WEB02") as mine:
+                self.assertTrue(mine)
+                with self.assertRaisesRegex(existing.CantUse, "being loaded by another run"): ask()
+            self.assertEqual(hosts(), {"FS01.E01": "ready", "DC01": "failed"})                # stopped, and says so
+            self.assertEqual(ask()["records"], 4)                                             # its own locks are gone, so it can run again
+        self.assertEqual(hosts(), {"FS01.E01": "ready", "DC01": "ready_with_warnings", "WEB02": "ready_with_warnings"})
 
     def test_hayabusa(self):
         self.one([evtx(1)])

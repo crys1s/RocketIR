@@ -6,7 +6,8 @@ An evidence stack for AI agents that help with Windows forensics: one agent per 
 > and NFS, never with a real model or a real case. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
 
 ```
-Evidence store (hashed) ──► OpenRelik, process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
+Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
+        │                   (or an OpenSearch index you already have) ──► copied in and counted
         │                                                                              ▲
         └──────────────► SIFT VM: agent (Claude Code or Codex) with a shell ───────────┘
                          model: Anthropic, or your own Ollama server
@@ -16,7 +17,7 @@ Evidence store (hashed) ──► OpenRelik, process.sh, memory.sh ──► ing
 |---|---|---|
 | `compose.yaml`, `images/` | OpenSearch, accounts, ingest, MCP server, log receiver, Ollama | Container host |
 | `ingest/` | Host map, field splitting, completeness check, clock check, unknown-log loader, memory loader | Container host |
-| `mcp/` | 35 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
+| `mcp/` | 36 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
 | `host/` | Host setup, case numbers, evidence hashes, agent identities, log cross-check, disk and memory processing | Container host |
 | `report/` | Word report and Excel workbook from approved findings | Container host |
 | `sift/` | Separate agent spaces, firewall, call log, rules, guides, the skeptic agent, `rir`, `rir-ok`, `rir-brief`, `rir-run`, `rir-survey` | SIFT VM |
@@ -58,7 +59,7 @@ for a number it issued.
 sudo host/case.py new "Greendale DC compromise" --by lionel      # prints ir-2026-0001
 sudo install -m 644 DC01.E01 /srv/rir/evidence/ir-2026-0001/
 sudo host/case.py evidence ir-2026-0001 add --by lionel --acquired DC01.E01=<the MD5, SHA1 or SHA256 from acquisition>
-sudo host/process.sh ir-2026-0001 DC01.E01                       # or OpenRelik, see below
+sudo host/process.sh ir-2026-0001 DC01.E01                       # or start another way, see below
 sudo docker compose run --rm ingest ir-2026-0001
 sudo host/case.py agent ir-2026-0001 lionel --vm 10.0.20.15      # an identity for Lionel's agent on that VM
 ```
@@ -83,6 +84,33 @@ sudo docker compose run --rm report ir-2026-0001                 # approved find
 
 When the case ends, run `sudo rir-case stop` on SIFT and `sudo host/case.py shut-off ir-2026-0001` on the host. Save
 `/cases` and restore the snapshot.
+
+### Ways to get evidence in
+
+None of these needs the others, and **OpenRelik is optional**.
+
+| You have | Do this |
+|---|---|
+| A disk image | `host/process.sh`, then `ingest`, as above |
+| A `.plaso` file | Put it in the evidence folder. `process.sh` only exports it |
+| An OpenSearch index already made with psort, Timesketch or Winlogbeat | Start from the index, below |
+| OpenRelik already running | Save its output in `processed/`, see [Using OpenRelik](#using-openrelik) |
+
+**Starting from an existing index**
+
+1. Start the stack with the extra file: `docker compose -f compose.yaml -f compose.import.yaml up -d`
+   - Index on another server: first set `SOURCE_OPENSEARCH_URL`, `_USER`, `_PASS` and, for a test certificate, `_VERIFY=false` in `.env`.
+   - To push one into RocketIR's OpenSearch: use `https://127.0.0.1:9200`, the account `rir_import` (`RIR_IMPORT_PASS` in `.env`) and a name starting with `import-`.
+2. Copy the evidence files into the case's evidence folder and register them. The agent can work without them, but nothing can then be checked against an original.
+3. Tell the agent the index name. It shows you the machines, dates and warnings, and you approve in `rir-ok`. Or do it on the host: `sudo host/case.py use-index <case> <index> --by lionel`
+4. Go on as usual: the evidence list, your go-ahead, then the investigation.
+
+Records are copied into the case's own index through the same code as a normal load, and counted. This uses disk space, but keeps cases apart and
+makes every search, ref and check work the same. The original index is only read. Each record is matched to an evidence file by the disk image it names,
+or else by its computer name, so one index can hold many machines. If you know it is a single machine, use `--all-from DC01.E01`.
+
+It can't tell what the earlier processing left out, and says so on every such host. There are no Hayabusa alerts unless you add them.
+If more than 5% of the records have an unknown layout, the index is refused: export it to a file and use the log loader instead.
 
 ## Several agents
 
@@ -338,6 +366,8 @@ server call with no matching entry means the agent went around the harness.
 
 ### Using OpenRelik
 
+Optional. RocketIR doesn't need it or install it.
+
 Run Plaso, then psort with `json_line`; and Extraction (`evtx`), then Hayabusa CSV. Save the outputs in
 `/srv/rir/processed/<case>/<image name>/`. Each image needs its own folder because OpenRelik's Hayabusa
 file name has no host in it. OpenRelik skips shadow copies and psort's `-a`; `process.sh` includes both.
@@ -424,7 +454,7 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 | Any investigator can decide on any finding on the case | A colleague's key can approve a low-confidence finding nobody challenged | Limit who decides, and ask for a written reason to skip a check |
 | The skeptic uses the main agent's token | An agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | The agent can read its own token | It could end up in the model's context | A local helper that adds the token |
-| One access level, valid for 72 hours by default | Every agent can use all 35 tools | Narrower, shorter tokens |
+| One access level, valid for 72 hours by default | Every agent can use all 36 tools | Narrower, shorter tokens |
 | Approvals aren't signed | Someone with root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | Issuing and shutting off agents isn't logged | No record of who had access, or when | An identity log |
 | Names given to `case.py --by` aren't checked | Host records show who someone said they were. There is no SSO or MFA | Real sign-in on the host |
@@ -445,6 +475,7 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 
 Built without access to these, so expect to fix something on first use:
 
+- An index on a real OpenSearch or Timesketch server. The lab used real psort output on a stand-in server
 - A real OpenSearch (run `check`), `auditd` on a real SIFT VM, and real NFS shares
 - Two separate VMs. Two agents on one machine were tested, on Ubuntu 24.04 with systemd
 - A full disk image through `host/process.sh`, or OpenRelik's actual output

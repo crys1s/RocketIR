@@ -1,0 +1,21 @@
+# Only for starting from an index you already have. Use it with the main file:
+#   docker compose -f compose.yaml -f compose.import.yaml up -d
+#
+# Your index is on another OpenSearch server: set SOURCE_OPENSEARCH_URL (and USER, PASS, VERIFY) in .env.
+# You want to push it into RocketIR's OpenSearch: use https://127.0.0.1:9200 on this host, the account
+# rir_import, and an index name that starts with import-.
+#
+# This gives the loader a way out to the network and opens a port on this host, so leave it off otherwise.
+services:
+  opensearch:
+    ports: ["127.0.0.1:9200:9200"]
+    networks: [data, import]
+  loader:
+    environment:
+      SOURCE_OPENSEARCH_URL: ${SOURCE_OPENSEARCH_URL:-}
+      SOURCE_OPENSEARCH_USER: ${SOURCE_OPENSEARCH_USER:-}
+      SOURCE_OPENSEARCH_PASS: ${SOURCE_OPENSEARCH_PASS:-}
+      SOURCE_OPENSEARCH_VERIFY: ${SOURCE_OPENSEARCH_VERIFY:-true}
+    networks: [data, import]
+networks:
+  import: {}
