@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="rocketir_banner.png" alt="RocketIR"/>
+<img src="rocketeer.webp" alt="RocketIIR"/>
 
 # RocketIR Beta
 
