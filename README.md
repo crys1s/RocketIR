@@ -75,7 +75,7 @@ RocketIR, said out loud, is *Rocketeer*. The nickname comes from
 **Built on:** [Plaso / log2timeline](https://github.com/log2timeline/plaso), [Hayabusa](https://github.com/Yamato-Security/hayabusa),
 [Volatility 3](https://github.com/volatilityfoundation/volatility3), [OpenSearch](https://opensearch.org/), the
 [Model Context Protocol](https://modelcontextprotocol.io/), the [SANS SIFT Workstation](https://www.sans.org/tools/sift-workstation/),
-[Claude](https://www.anthropic.com/), [Valhuntir](https://github.com/AppliedIR/Valhuntir) and [Ollama](https://ollama.com/).
+[Claude](https://www.anthropic.com/) and [Ollama](https://ollama.com/).
 
 **Name and quote:**
 
