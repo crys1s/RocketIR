@@ -5,7 +5,9 @@ Newest first. Issue numbers point to [issues.md](issues.md) (technical) and [iss
 **Keeping these files current:** any notable change to RocketIR updates all three in the same commit. A new problem gets the next
 number in both issue files. A fix gets an entry here, and its status changes in both. Numbers are never reused.
 
-## Unreleased
+## Beta
+
+First version called RocketIR Beta. The main README now describes it, and the original version moved to [README-v1.md](../README-v1.md).
 
 ### 26 December 2026: cost, finished cases, and the first real models
 

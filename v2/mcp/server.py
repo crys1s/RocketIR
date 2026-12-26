@@ -36,7 +36,7 @@ ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=F
 COMMON = ["@timestamp", "image", "host_reported", "source", "event_id", "channel", "record_id", "log_type", "line_no", "time_basis"]
 
 mcp = MCPServer(
-    "rocketir", version="0.4.0", middleware=[policy.audit], token_verifier=policy.Tokens(),
+    "rocketir", version="0.5.0b1", middleware=[policy.audit], token_verifier=policy.Tokens(),
     auth=AuthSettings(issuer_url=policy.RESOURCE.rsplit("/", 1)[0], resource_server_url=policy.RESOURCE,
                       required_scopes=["case"]),
     instructions=(

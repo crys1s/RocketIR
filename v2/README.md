@@ -1,8 +1,8 @@
-# RocketIR
+# RocketIR Beta
 
 An evidence stack for AI agents that help with Windows forensics: one agent per investigator, several per case.
 
-> **Status: test build. Use it with synthetic or CTF data only.** It has run against stand-ins for OpenSearch, the model
+> **Status: beta. Use it with synthetic or CTF data only.** It has run against stand-ins for OpenSearch, the model
 > and NFS, never on a real case. Two Claude models have solved made-up cases with it. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
 
 ```
