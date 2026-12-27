@@ -35,6 +35,12 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-058 | With more than about 2,000 log files, the rest were left off the evidence list and nobody was told | Every file is counted, grouped by folder when there are many |
 | RIR-059 | AWS activity logs loaded only without a searchable IP address | A proper AWS reader, which also says what is missing |
 | RIR-062 | A small booby-trapped file could use up all memory and stop the loader | Such files are refused |
+| RIR-060 | It had no ready-made AWS searches or step-by-step guides | It shows what changed, what was refused, what is new, and where a key came from and led. Six cloud playbooks |
+| RIR-061 | It couldn't tell you when an attacker may be using an AI attack tool | It says named tool, automated, or can't tell, and shows why |
+| RIR-063 | It couldn't read Azure logs properly | An Azure and Entra reader |
+| RIR-064 | It couldn't read Google Cloud logs properly | A Google Cloud reader |
+| RIR-066 | Some playbooks used old MITRE ATT&CK numbers | They are up to date |
+| RIR-067 | Very old AWS records were skipped | They load |
 
 ## Still open
 
@@ -74,11 +80,9 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-054 | A finding backed by one solid record can't be approved, even when that record is enough |
 | RIR-055 | Agents skip some rules that are only written down, such as logging their reasoning |
 | RIR-056 | Our made-up cases are too easy to tell good models from very good ones |
-| RIR-060 | It can load AWS logs, but has no ready-made AWS searches or step-by-step guides yet |
-| RIR-063 | It can't read Azure logs properly yet |
-| RIR-064 | It can't read Google Cloud logs properly yet |
-| RIR-065 | The AWS reader has only seen made-up logs, and can't read the console's CSV files |
-| RIR-061 | It can't tell you when an attacker may be using an AI attack tool |
+| RIR-065 | The cloud readers have seen real logs from only one lab AWS account, and no real Azure or Google Cloud export |
+| RIR-068 | The AI attack tool check has only been tested on cases we made up ourselves |
+| RIR-069 | The cloud searches haven't run on a real OpenSearch database |
 
 **Later, when several people or agents use it**
 

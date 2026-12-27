@@ -558,9 +558,9 @@ class T(unittest.TestCase):
     def test_cloudtrail_case(self):
         from test_cloudtrail import A, event
         case = run("new", "AWS key misuse", "--by", "lionel").strip(); t, k = keys(case, "ada"); ask = lambda **a: self.call("start_case", t, **a); logs = D / f"evidence/{case}/logs"; (logs / "aws").mkdir(parents=True)
-        for n in range(80): (logs / f"aws/{n}.json").write_text(json.dumps({"Records": [event(n, "CreateAccessKey" if n == 5 else "ListUsers", responseElements={"accessKey": {"accessKeyId": "AKIANEW"}} if n == 5 else None)]}))
+        for n in range(80): (logs / f"aws/{n}.json").write_text(json.dumps({"Records": [event(n, "CreateAccessKey" if n == 5 else "ListUsers", responseElements={"accessKey": {"accessKeyId": "AKIANEW"}} if n == 5 else None, readOnly=n != 5)]}))
         (logs / "note.txt").write_text("x"); loader.notice_files(case)
-        rows = {r["name"]: r for r in ask(questions=["Which key was made?"])["evidence"]}; self.assertEqual((rows["logs/aws/"]["files"], rows["logs/ (files directly in it)"]["files"], len(rows)), (80, 1, 2))      # every file is counted, none is dropped
+        r = ask(questions=["Which key was made?"]); self.assertIn("evidence", r, r); rows = {r["name"]: r for r in r["evidence"]}; self.assertEqual((rows["logs/aws/"]["files"], rows["logs/ (files directly in it)"]["files"], len(rows)), (80, 1, 2))      # every file is counted, none is dropped
         q = [x for x in self.web("/decisions", k)[1]["questions"]][-1]; self.web("/answers", k, {"id": q["id"], "ok": True, "text": ""})
         fmt = dict(kind="cloudtrail", log_type="aws cloudtrail", explanation="Standard CloudTrail files as delivered by AWS"); r = self.call("try_log_format", t, file="logs/aws/", format=fmt)
         self.assertEqual((r["status"], r["counts"]["records"]), ("fits", 80), r); self.assertIn("which regions", r["about_missing"])
@@ -569,6 +569,15 @@ class T(unittest.TestCase):
         self.assertIn(acct, s["evidence_changed_since_go_ahead"]["what"]); out = run("go-ahead", case); self.assertIn("80 files; not checked: no digest", out); self.assertIn("us-east-1: 80 records", out); self.assertNotIn("logs/aws/7.json", out + run("logs", case))
         hit = self.call("run_query", t, query={"term": {"cloud_new_key": "AKIANEW"}}, why="Find the call that made this key", image=acct, fields=["user", "action", "cloud_new_key"]); self.assertEqual(hit["total"], 1, hit); self.assertEqual(hit["rows"][0]["action"], "CreateAccessKey")
         self.assertEqual(self.call("search_events", t, ip="45.1.2.3", image=acct)["total"], 80)
+        V = lambda view, **a: self.call("cloud_activity", t, view=view, **a); r = V("changes", identity="frick"); self.assertEqual((r["status"], [(x["action"], x["undone"]) for x in r["rows"]]), ("ok", [("CreateAccessKey", "not seen")]), r); self.assertIn("audit_id", r)
+        self.assertEqual((V("timeline", ip="45.1.2.3")["total"], V("refused")["status"], V("first_seen")["status"], V("first_seen", start="2026-01-01T00:00:00Z", image=acct)["status"]), (80, "no_results", "bad_query", "ok"))
+        r = self.call("follow_access", t, identity="AKIANEW"); self.assertEqual((r["status"], r["came_from"][0]["made_by"], r["came_from"][0]["using_key"]), ("ok", "frick", "ASIA1"), r); self.assertEqual(self.call("follow_access", t, identity="nobody-here")["status"], "no_results")
+        r = self.call("automation_signs", t); self.assertEqual((r["status"], r["answer"]), ("ok", "automated"), r); self.assertIn("web server logs", r["notes"][0]); self.assertIn("don't say it was AI", r["you_may_say"])
+        import re; put = dict(KEY="AKIANEW", USER="frick", ADDRESS="45.1.2.3", START="2026-11-28T00:00:00Z"); n = 0                                                      # every call the cloud playbooks suggest has to work
+        for page in sorted((ROOT / "sift/guides/playbooks").glob("cloud-*.md")):
+            for line in re.search(r"```text\n(.*?)```", page.read_text(), re.S)[1].splitlines():
+                name, _, args = line.partition(" "); n += 1; r = self.call(name, t, **json.loads(re.sub(r"\b(" + "|".join(put) + r")\b", lambda m: put[m[0]], args))); self.assertIn(r["status"], ("ok", "no_results"), (page.name, line, r))
+        self.assertGreater(n, 18)
         f = self.call("record_finding", t, title="A key was made", observation="frick made key AKIANEW", interpretation="Perhaps to keep access", confidence="low", why_this_confidence="One log shows it directly", unsure_about="Whether it was planned", refs=[hit["rows"][0]["ref"]]); self.assertIn("id", f, f)
         C = lambda i, **a: self.call("close_item", t, item=i, result="answered", summary="What I looked at and what I found", findings=[f["id"]], **a); C("Q1"); self.assertEqual(C(acct, searches=[hit["audit_id"]])["still_open"], [])
         r = self.web("/decisions", k, {"id": f["id"], "version": 1, "log_it": False, "reason": "That was me"}); self.assertEqual(r[0], 200, r)

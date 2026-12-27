@@ -20,7 +20,7 @@ from pathlib import Path
 
 from opensearchpy import helpers
 
-import cloudtrail
+import clouds
 import existing
 from formats import BadFormat, Format, Keep
 from hostmap import sha256
@@ -158,7 +158,7 @@ def cited_lines(case: str, label: str) -> set[int]:
 
 def answer(client, request: dict) -> dict:
     """One file, or several of the same kind such as a folder of rotated logs."""
-    if request["format"].get("kind") == "cloudtrail":
+    if request["format"].get("kind") in clouds.READERS:
         return cloud(client, request)
     names = request.get("files") or [request["file"]]
     if len(names) == 1:
@@ -256,7 +256,8 @@ TRY_SECONDS = float(os.environ.get("RIR_TRY_SECONDS", 60))          # less than 
 
 
 def cloud(client, request: dict) -> dict:
-    """CloudTrail files in any number. They become one piece of evidence for each AWS account, and every record is counted."""
+    """Cloud logs in any number of files. They become one piece of evidence for each account, subscription or project, and every record is counted."""
+    reader = clouds.READERS[request["format"]["kind"]]
     case, wanted, root = request["case"], request["file"], logs_dir(request["case"])
     if not wanted.startswith("logs/"):
         raise BadFormat("Name the folder as case_status lists it, such as logs/aws/")
@@ -265,7 +266,7 @@ def cloud(client, request: dict) -> dict:
         raise BadFormat(f"No files match {wanted!r} in this case's logs folder")
     keep, always = Keep(request["keep"]) if request.get("keep") else None, cited_refs(case)
     wants = lambda d: not keep or keep.wants(d) or d["_id"] in always
-    began, trying, seen = time.monotonic(), request["mode"] == "try", cloudtrail.Reading()
+    began, trying, seen = time.monotonic(), request["mode"] == "try", reader()
     kept, left, first, gone = collections.Counter(), 0, [], collections.defaultdict(collections.Counter)
     for label, d in seen.go(files, (lambda: time.monotonic() - began > TRY_SECONDS) if trying else None):
         if wants(d):
@@ -279,11 +280,11 @@ def cloud(client, request: dict) -> dict:
     seconds, unique, accounts = time.monotonic() - began, sum(kept.values()) + left, seen.report()
     stop, warn = [], []
     if not unique:
-        stop.append("No CloudTrail records found." + "".join(f" {k}: {v}." for k, v in list(seen.skipped.items())[:3]))
+        stop.append(f"No {reader.name} records found." + "".join(f" {k}: {v}." for k, v in list(seen.skipped.items())[:3]))
     elif seen.unread / seen.records > 1 - MUST_FIT:
-        stop.append(f"{seen.unread} of {seen.records} records aren't CloudTrail events")
+        stop.append(f"{seen.unread} of {seen.records} records aren't {reader.name} records")
     elif seen.unread:
-        warn.append(f"{seen.unread} records aren't readable CloudTrail events and are left out")
+        warn.append(f"{seen.unread} records aren't readable {reader.name} records and are left out")
     if keep and unique:
         if never := sorted(keep.named - keep.seen):
             stop.append(f"keep uses {', '.join(never)}, which no record has")
@@ -292,7 +293,7 @@ def cloud(client, request: dict) -> dict:
     if unique and max(a["last"] for a in seen.accounts.values()) / 1e6 > time.time() + 86400:
         warn.append("Some records are dated in the future")
     if seen.skipped:
-        warn.append(f"{len(seen.skipped)} file(s) could not be read as CloudTrail and stay on the unread list: " + "; ".join(f"{k}: {v}" for k, v in list(seen.skipped.items())[:5]))
+        warn.append(f"{len(seen.skipped)} file(s) could not be read as {reader.name} and stay on the unread list: " + "; ".join(f"{k}: {v}" for k, v in list(seen.skipped.items())[:5]))
     if seen.conflicts:
         warn.append(f"{seen.conflicts} record(s) share an event ID with a record that says something else. Both are kept, marked cloud_conflict. One may have been edited.")
     if left:
@@ -303,24 +304,24 @@ def cloud(client, request: dict) -> dict:
         share = len(seen.files) / len(files) if seen.stopped else 1
         if seen.stopped:
             warn.append(f"Only {len(seen.files):,} of {len(files):,} files were read in the time allowed, so accounts, regions and missing files below are incomplete. Loading reads them all.")
-        shown = {cloudtrail.label(k): v for k, v in list(accounts.items())[:20]}
+        shown = {seen.label(k): v for k, v in list(accounts.items())[:20]}
         return {"status": "needs_work" if stop else "fits", "file": wanted, "problems": stop, "warnings": warn, "counts": counts, "accounts": shown, **({"more_accounts": len(accounts) - 20} if len(accounts) > 20 else {}),
                 "whole_file": {"file_bytes": sum(p.stat().st_size for _, p in files), "text_bytes": round(seen.text / share), "records": round(unique / share), "records_to_load": round((unique - left) / share),
                                "exact": not seen.stopped, "at_least": False, "minutes": round(seconds / share * 3 / 60, 1)}, "first_records": first, "records_that_do_not_fit": []}
 
     known = json.loads((STATE / case / "logs.json").read_text()) if (STATE / case / "logs.json").exists() else {}
-    labels = {cloudtrail.label(a): v for a, v in accounts.items()}
+    labels = {seen.label(a): v for a, v in accounts.items()}
     if other := sorted(k for k, v in known.items() if v["status"] == "part_of" and not v.get("role") and k not in seen.files and set(v["of"]) & set(labels) and (root / k.removeprefix("logs/")).exists()):
         stop.append(f"{', '.join(sorted(set(known[other[0]]['of']) & set(labels)))} was already loaded from other files too, such as {other[0]}. Loading only these would drop those records. Use a folder that holds them all, such as logs/")
     if stop:
         return {"status": "needs_work", "file": wanted, "problems": stop, "warnings": warn, "counts": counts}
-    ids = {k: hashlib.sha256("\n".join([k, json.dumps(request.get("keep"), sort_keys=True), *sorted(i["sha"] for i in seen.files.values() if k.removeprefix("aws/") in i["accounts"] and "sha" in i)]).encode()).hexdigest() for k in labels}
-    index, run_id, base = f"rir-{case}", uuid.uuid4().hex[:12], {"log_type": cloudtrail.LOG_TYPE, "format_id": request["id"], "format_by": request["by"], "cloud": "aws"}
+    ids = {k: hashlib.sha256("\n".join([k, json.dumps(request.get("keep"), sort_keys=True), *sorted(i["sha"] for i in seen.files.values() if k.split("/", 1)[1] in i["accounts"] and "sha" in i)]).encode()).hexdigest() for k in labels}
+    index, run_id, base = f"rir-{case}", uuid.uuid4().hex[:12], {"log_type": reader.log_type, "format_id": request["id"], "format_by": request["by"], "cloud": reader.cloud}
     ensure_index(client, index)
     note_all(case, {k: {**base, "status": "loading", "image_id": ids[k]} for k in labels})
     client.indices.refresh(index=index)
     client.delete_by_query(index=index, body={"query": {"bool": {"filter": [{"terms": {"image": list(labels)}}, {"term": {"source": "other"}}]}}}, params={"conflicts": "proceed", "refresh": "true"}, request_timeout=3600)
-    sent, taken, again = collections.Counter(), 0, cloudtrail.Reading()
+    sent, taken, again = collections.Counter(), 0, reader()
 
     def actions():
         for label, d in again.go(files):
@@ -342,7 +343,7 @@ def cloud(client, request: dict) -> dict:
         if keep:
             new[k]["partial"] = {"loaded": held[k], "of": total, "keep": request["keep"], "why": request.get("why"), "approved_by": request.get("approved_by")}
     for k, i in seen.files.items():
-        new[k] = {"status": "part_of", "of": sorted(cloudtrail.label(a) for a in i["accounts"]), "bytes": (root / k.removeprefix("logs/")).stat().st_size, **({"role": i["role"]} if "role" in i else {})}
+        new[k] = {"status": "part_of", "of": sorted(seen.label(a) for a in i["accounts"]), "bytes": (root / k.removeprefix("logs/")).stat().st_size, **({"role": i["role"]} if "role" in i else {})}
     note_all(case, new)
     return {"status": "loaded", "file": wanted, "records": sum(held.values()), "problems": [], "warnings": warn, "counts": counts, "accounts": dict(list(labels.items())[:20])}
 

@@ -7,6 +7,25 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 27 December 2026: three clouds, and signs of AI attack tools
+
+**Added**
+
+- Azure and Entra, and Google Cloud readers (RIR-063, RIR-064).
+- `cloud_activity`, `follow_access` and `automation_signs` (RIR-060, RIR-061). 40 tools in all, still 5 loaded up front.
+- Six cloud playbooks and one guide, `sift/guides/cloud-logs.md`, which replaces `aws-logs.md`.
+- `lab/cloud_cases.py`: six made-up cases with answers. One of them holds no attack, to count false alarms.
+
+**Fixed**
+
+- CloudTrail records in the oldest format load (RIR-067).
+- One malformed record can't stop a whole load. It is counted as unreadable.
+- Playbooks use current ATT&CK numbers (RIR-066).
+
+**Tested on:** the six made-up cases, public single-record samples, and 2,900 real CloudTrail records from a simulated attack in a lab account.
+
+**Not tested:** real Azure or Google Cloud exports, a real OpenSearch, or a real model on a cloud case (RIR-065, RIR-068, RIR-069).
+
 ### 26 December 2026: AWS CloudTrail, and two bugs that could hide a gap
 
 **Added**
@@ -24,7 +43,6 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 **Not tested:** real AWS logs, a real OpenSearch, or a real model on an AWS case.
 
-**Found, not fixed:** RIR-060, RIR-061, RIR-063 to RIR-065.
 
 ## Beta
 

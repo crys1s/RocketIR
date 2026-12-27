@@ -1,6 +1,6 @@
 # Hidden tracks: cleared logs, gaps, changed times
 
-ATT&CK: T1070.001, T1070.004, T1070.006, T1562
+ATT&CK: T1685.005, T1070.004, T1070.006, T1685
 
 ## Answer
 1. What was removed or changed, when, and by which account?

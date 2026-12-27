@@ -18,7 +18,7 @@ from mcp.client.streamable_http import streamable_http_client
 async def main() -> int:
     url, ca, token, image, *rest = sys.argv[1:]
     folder = Path(rest[0]) if rest else Path(__file__).resolve().parent.parent / "sift/guides/playbooks"
-    put = {"IMAGE": image, "USER": "itadmin", "FILE": "powershell.exe", "ADDRESS": "10.0.0.1", "START": "2026-11-02T00:00:00Z", "END": "2026-11-21T00:00:00Z"}
+    put = {"IMAGE": image, "USER": "itadmin", "FILE": "powershell.exe", "ADDRESS": "10.0.0.1", "KEY": "AKIAEXAMPLE", "START": "2026-11-02T00:00:00Z", "END": "2026-11-21T00:00:00Z"}
     bad = done = 0
     async with httpx.AsyncClient(verify=ssl.create_default_context(cafile=ca), trust_env=False, headers={"Authorization": f"Bearer {Path(token).read_text().strip()}"}, timeout=120) as h, \
             Client(streamable_http_client(url, http_client=h)) as c:

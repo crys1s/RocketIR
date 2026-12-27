@@ -79,6 +79,8 @@
       "read_only": {"type": "keyword", "normalizer": "lower"},
       "cloud_conflict": {"type": "keyword", "normalizer": "lower"},
       "cloud_key": {"type": "keyword"},
+      "cloud_target": {"type": "keyword", "normalizer": "lower"},
+      "cloud_behind": {"type": "keyword", "normalizer": "lower"},
       "cloud_new_key": {"type": "keyword"},
       "cloud_event_id": {"type": "keyword"},
       "cloud_request_id": {"type": "keyword"},

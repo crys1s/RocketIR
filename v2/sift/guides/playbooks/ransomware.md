@@ -1,6 +1,6 @@
 # Ransomware
 
-ATT&CK: T1486, T1490, T1489, T1562.001
+ATT&CK: T1486, T1490, T1489, T1685
 
 ## Answer
 1. When did encryption start on each host, and which program did it?

@@ -26,7 +26,7 @@ LONGEST, BIGGEST = 1_000_000, 2_000_000_000                 # one record; one fi
 SMALL = 64 << 20                                            # digest and key files are read whole, so they must be small
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")          # marks a SHA-256 hash inside an RSA signature
 FIELDS = ("user", "action", "provider", "src_ip", "user_agent", "cloud_account", "cloud_region", "cloud_identity", "cloud_key", "cloud_new_key", "cloud_role",
-          "cloud_session", "cloud_via", "cloud_event_id", "cloud_request_id", "cloud_event_type", "error_code", "mfa", "read_only")
+          "cloud_session", "cloud_via", "cloud_event_id", "cloud_request_id", "cloud_event_type", "error_code", "mfa", "read_only", "cloud_target", "cloud_behind")
 
 
 class Hashing(io.RawIOBase):
@@ -61,18 +61,22 @@ def unpacked(path: Path):
     return gzip.open(path, "rb") if packed else open(path, "rb")
 
 
-def what(path: Path) -> tuple[str, str | None]:
-    """(records, where they are) | (lines, None) | (digest, None) | (keys, None). Judged by content, never by name."""
+LISTS = ("Records", "Events", "records", "value", "entries", "")                       # names a list of records goes by; "" is a bare list
+
+
+def what(path: Path, marks: tuple) -> tuple[str, str | None]:
+    """(records, where they are) | (lines, None) | (digest, None) | (keys, None). Judged by content, never by name.
+    marks are names that only a record of this kind has at its top level."""
     try:
         with unpacked(path) as f:
-            start = f.read(1 << 16)
+            start = f.read(1 << 16).removeprefix(b"\xef\xbb\xbf")
             if not start.strip():
                 return "empty", None
             if start.lstrip()[:1] not in b"{[":
-                raise BadFormat("Not JSON. For the console's Event history, download it as JSON, not CSV")
+                raise BadFormat("Not JSON. Export it as JSON, not CSV or YAML")
             line, more = start.split(b"\n", 1) if b"\n" in start else (start, b"")
             try:
-                if more.strip() and isinstance(one := one_json(line), dict) and "eventID" in one:
+                if more.strip() and isinstance(one := one_json(line), dict) and any(k in one for k in marks):
                     return "lines", None
             except ValueError:
                 pass
@@ -80,34 +84,27 @@ def what(path: Path) -> tuple[str, str | None]:
             for prefix, event, value in ijson.parse(Hashing(f)):
                 if event == "map_key" and prefix == "" and value == "digestS3Object":
                     return "digest", None
-                if event == "map_key" and prefix == "" and value == "eventID":
-                    return "lines", None                                    # a single record
+                if event == "map_key" and prefix == "" and value in marks:
+                    return "records", ""                                    # a single record, or several one after another
                 if event == "start_array" and "." not in prefix:
                     if prefix == "PublicKeyList":
                         return "keys", None
                     if prefix == "logFiles":
                         return "digest", None
-                    if prefix in ("Records", "Events", ""):
+                    if prefix in LISTS:
                         return "records", f"{prefix}.item" if prefix else "item"
     except (ijson.JSONError, OSError, EOFError, zlib.error) as e:
         raise BadFormat(f"Damaged or not JSON: {str(e).splitlines()[0][:120]}")
-    raise BadFormat("No CloudTrail records in it")
+    raise BadFormat("No records of this kind in it")
 
 
-def raw_records(path: Path, kind: str, where: str | None, seen: dict) -> Iterator[tuple[int, dict | None]]:
-    """(position, record), with lookup-events output unwrapped. seen gets the hash of the unpacked file."""
-    def open_up(r):
-        if isinstance(r, dict) and isinstance(r.get("CloudTrailEvent"), str):
-            try:
-                r = one_json(r["CloudTrailEvent"])
-            except ValueError:
-                return None
-        return r if isinstance(r, dict) and when(r) and isinstance(r.get("eventID"), str) else None
+def raw_records(path: Path, kind: str, where: str | None, seen: dict, open_up) -> Iterator[tuple[int, dict | None]]:
+    """(position, record), or None for one that open_up can't use. seen gets the hash of the unpacked file."""
     try:
         with unpacked(path) as f:
             h = Hashing(f)
             if kind == "records":
-                for n, r in enumerate(ijson.items(h, where, use_float=True), 1):
+                for n, r in enumerate(ijson.items(h, where, use_float=True, multiple_values=where == ""), 1):
                     yield n, open_up(r)
             else:
                 for n, line in enumerate(io.BufferedReader(h, 1 << 20), 1):
@@ -123,10 +120,10 @@ def raw_records(path: Path, kind: str, where: str | None, seen: dict) -> Iterato
         raise BadFormat(f"Damaged part way through: {str(e).splitlines()[0][:120]}")
 
 
-def when(r: dict) -> datetime | None:
+def when(text) -> datetime | None:
     try:
-        t = datetime.fromisoformat(str(r.get("eventTime")))
-        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)            # CloudTrail times are always UTC
+        t = datetime.fromisoformat(str(text))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)            # cloud log times are UTC
     except ValueError:
         return None
 
@@ -143,33 +140,51 @@ def account(r: dict) -> str:
     return a if a.isdigit() and len(a) == 12 else "unknown"
 
 
-def label(acct: str) -> str:
-    return f"aws/{acct}"
+# What a call acted on, best name first. userName comes before policyArn because the user is who gained something.
+TARGETS = ("userName", "roleArn", "roleName", "groupName", "functionName", "trailName", "bucketName", "secretId", "instanceId", "snapshotId", "imageId",
+           "dBSnapshotIdentifier", "dBInstanceIdentifier", "logGroupName", "modelId", "name", "policyArn", "keyId")
 
 
-def document(r: dict, text: str, path_label: str, n: int, twin: bool) -> dict:
+def target(r: dict) -> str | None:
+    ask, action = r.get("requestParameters"), of(r, "eventName")
+    if action in ("DeleteAccessKey", "UpdateAccessKey"):
+        return of(ask, "accessKeyId")
+    found = next((str(v) for k in TARGETS if (v := of(ask, k))), None) or of(r, "responseElements", "accessKey", "userName") \
+        or next((str(v) for k in TARGETS if (v := of(r, "responseElements", k))), None)          # CreateSnapshot learns its ID from the answer
+    for d in (ask, r.get("responseElements")):                                # servers come as a list
+        items = ((d.get("instancesSet") or {}) if isinstance(d, dict) else {})
+        items = items.get("items") if isinstance(items, dict) else None
+        if not found and isinstance(items, list) and items:
+            found = of(items[0], "instanceId")
+    return found
+
+
+def document(r: dict, text: str, path_label: str, n: int) -> dict:
     who, issuer = r.get("userIdentity") or {}, of(r, "userIdentity", "sessionContext", "sessionIssuer", "arn")
     arn = str(of(who, "arn") or "")
     session = arn.rsplit("/", 1)[1] if ":assumed-role/" in arn else None
     source, ip = of(r, "sourceIPAddress"), to_ip(of(r, "sourceIPAddress"))
     new = r.get("responseElements")
-    t, mfa, ro = when(r), of(who, "sessionContext", "attributes", "mfaAuthenticated"), of(r, "readOnly")
+    t, mfa, ro = when(r["eventTime"]), of(who, "sessionContext", "attributes", "mfaAuthenticated"), of(r, "readOnly")
     if mfa is None:
         mfa = {"Yes": "true", "No": "false"}.get(of(r, "additionalEventData", "MFAUsed"))
-    us = int(t.timestamp()) * 1_000_000 + t.microsecond
     name = of(who, "userName") or of(who, "sessionContext", "sessionIssuer", "userName") or ("root" if of(who, "type") == "Root" else None) \
         or of(who, "invokedBy") or of(who, "principalId")
-    doc = {"source": "other", "log_type": LOG_TYPE, "data_type": "aws:cloudtrail", "line_no": n, "source_path": path_label, "message": text[:LONGEST], "raw": text[:LONGEST],
-           "@timestamp": t.astimezone(timezone.utc).isoformat(), "ts_us": us, "time_desc": "API call", "time_basis": "in the log",
-           "user": name, "action": of(r, "eventName"), "provider": of(r, "eventSource"), "src_ip": ip, "user_agent": of(r, "userAgent"),
+    return {**base(t, text, path_label, n, LOG_TYPE, "aws:cloudtrail"), "user": name, "action": of(r, "eventName"), "provider": of(r, "eventSource"), "src_ip": ip, "user_agent": of(r, "userAgent"),
            "cloud_account": account(r), "cloud_region": of(r, "awsRegion"), "cloud_identity": arn or of(who, "principalId"), "cloud_key": of(who, "accessKeyId"),
            "cloud_new_key": of(new, "credentials", "accessKeyId") or of(new, "accessKey", "accessKeyId"),
            "cloud_role": issuer, "cloud_session": session, "cloud_via": of(who, "invokedBy") or (source if source and not ip else None),
-           "cloud_event_id": r["eventID"], "cloud_request_id": of(r, "requestID"), "cloud_event_type": of(r, "eventCategory") or ("Data" if of(r, "managementEvent") is False else "Management"),
+           "cloud_target": target(r), "cloud_event_id": of(r, "eventID"), "cloud_request_id": of(r, "requestID"), "cloud_event_type": of(r, "eventCategory") or ("Data" if of(r, "managementEvent") is False else "Management"),
            "error_code": of(r, "errorCode"), "mfa": None if mfa is None else str(mfa).lower(), "read_only": None if ro is None else str(ro).lower(),
            "log": flat(nested(r))}
-    if twin:
-        doc["cloud_conflict"] = "true"
+
+
+def base(t: datetime, text: str, path_label: str, n: int, log_type: str, data_type: str) -> dict:
+    return {"source": "other", "log_type": log_type, "data_type": data_type, "line_no": n, "source_path": path_label, "message": text[:LONGEST], "raw": text[:LONGEST],
+            "@timestamp": t.astimezone(timezone.utc).isoformat(), "ts_us": int(t.timestamp()) * 1_000_000 + t.microsecond, "time_desc": "API call", "time_basis": "in the log"}
+
+
+def finish(doc: dict) -> dict:
     for k, v in doc.items():
         if k not in ("message", "raw", "log", "line_no", "ts_us") and v is not None:
             doc[k] = str(v)[:SHORT_MAX]
@@ -177,11 +192,34 @@ def document(r: dict, text: str, path_label: str, n: int, twin: bool) -> dict:
 
 
 class Reading:
-    """One pass over a folder. The same pass is run to measure, and again to load, so both see the same records."""
+    """One pass over a folder. The same pass is run to measure, and again to load, so both see the same records.
+    Written for AWS. clouds.py changes the parts that differ for Azure and Google Cloud."""
+    cloud, name, log_type, marks = "aws", "CloudTrail", LOG_TYPE, ("eventID", "eventVersion")
 
     def __init__(self):
         self.files, self.skipped, self.digests, self.keys, self.known = {}, {}, {}, {}, {}
         self.accounts, self.records, self.repeats, self.conflicts, self.unread, self.text, self.stopped = {}, 0, 0, 0, 0, 0, False
+
+    def usable(self, r) -> dict | None:
+        """The record itself, or None. lookup-events wraps each record in a text field."""
+        if isinstance(r, dict) and isinstance(r.get("CloudTrailEvent"), str):
+            try:
+                r = one_json(r["CloudTrailEvent"])
+            except ValueError:
+                return None
+        return r if isinstance(r, dict) and when(r.get("eventTime")) and (of(r, "eventID") or of(r, "eventName")) else None
+
+    account = staticmethod(account)
+    document = staticmethod(document)
+
+    def event_id(self, r: dict) -> str | None:
+        return of(r, "eventID")                                          # records from before 2013 have none, so their content decides
+
+    def group(self, d: dict) -> str:
+        return d.get("cloud_region", "unknown")
+
+    def label(self, acct: str) -> str:
+        return f"{self.cloud}/{acct}"
 
     def go(self, files: list[tuple[str, Path]], until=None) -> Iterator[tuple[str, dict]]:
         """Yield (account label, document) for each different event."""
@@ -190,14 +228,14 @@ class Reading:
                 self.stopped = True
                 return
             try:
-                kind, where = what(path)
+                kind, where = what(path, self.marks)
                 if kind in ("digest", "keys"):
                     self.side_file(name, path, kind)
                     continue
                 info = self.files[name] = {"accounts": set(), "records": 0}
                 if kind == "empty":
                     continue
-                for n, r in raw_records(path, kind, where, info):
+                for n, r in raw_records(path, kind, where, info, self.usable):
                     info["records"] += 1
                     self.records += 1
                     if r is None:
@@ -205,9 +243,10 @@ class Reading:
                         info["unread"] = info.get("unread", 0) + 1
                         continue
                     text = json.dumps(r, ensure_ascii=False)
-                    acct, mark = account(r), hashlib.blake2b(json.dumps(r, sort_keys=True).encode(), digest_size=8).digest()
+                    acct, mark = self.account(r), hashlib.blake2b(json.dumps(r, sort_keys=True).encode(), digest_size=8).digest()
                     info["accounts"].add(acct)
-                    key = hashlib.blake2b(f"{acct} {r['eventID']}".encode("utf-8", "surrogatepass"), digest_size=12).digest()
+                    ident = str(self.event_id(r) or mark.hex())
+                    key = hashlib.blake2b(f"{acct} {ident}".encode("utf-8", "surrogatepass"), digest_size=12).digest()
                     if key in self.known and mark in self.known[key]:
                         self.repeats += 1
                         continue
@@ -215,9 +254,16 @@ class Reading:
                     self.known[key] = self.known.get(key, ()) + (mark,)
                     self.conflicts += twin
                     self.text += len(text)
-                    doc = document(r, text, name, n, twin)
+                    try:
+                        doc = finish({**self.document(r, text, name, n), **({"cloud_conflict": "true"} if twin else {})})
+                    except (TypeError, ValueError, KeyError, AttributeError, OverflowError):               # one odd record must not stop the rest; it is counted and reported
+                        self.unread, info["unread"] = self.unread + 1, info.get("unread", 0) + 1
+                        continue
                     self.note(acct, doc)
-                    yield label(acct), {**doc, "_id": doc_id("aws", acct, r["eventID"], mark.hex())}
+                    yield self.label(acct), {**doc, "_id": doc_id(self.cloud, acct, ident, mark.hex())}
+                if info["records"] and info.get("unread") == info["records"]:          # another kind of log in the same folder
+                    self.records, self.unread = self.records - info["records"], self.unread - info["records"]
+                    raise BadFormat(f"No {self.name} records in it")
             except BadFormat as e:
                 self.files.pop(name, None)
                 self.skipped[name] = str(e)
@@ -242,7 +288,7 @@ class Reading:
 
     def note(self, acct: str, d: dict) -> None:
         a = self.accounts.setdefault(acct, {"records": 0, "first": d["ts_us"], "last": d["ts_us"], "regions": {}, "types": collections.Counter(), "reads": collections.Counter(), "data": collections.Counter(), "filled": set()})
-        g = a["regions"].setdefault(d.get("cloud_region", "unknown"), {"records": 0, "first": d["ts_us"], "last": d["ts_us"], "days": set()})
+        g = a["regions"].setdefault(self.group(d), {"records": 0, "first": d["ts_us"], "last": d["ts_us"], "days": set()})
         for x in (a, g):
             x["records"] += 1
             x["first"], x["last"] = min(x["first"], d["ts_us"]), max(x["last"], d["ts_us"])
@@ -252,6 +298,19 @@ class Reading:
         a["filled"].update(k for k in FIELDS if k in d)
         if d["cloud_event_type"] == "Data":
             a["data"][d.get("provider", "unknown")] += 1
+
+    def coverage(self, acct: str, a: dict, regions: dict) -> tuple[list[str], list[str]]:
+        """What these logs can't show: (always worth knowing, needs attention)."""
+        limits, warn = [f"Regions with records: {', '.join(regions)}. Any other region is either quiet or was never shared; these files can't tell which."], []
+        if not a["data"].get("s3.amazonaws.com"):
+            warn.append("No S3 file-level events. File reads and downloads would not show, so their absence proves nothing.")
+        elif a["types"]["Data"]:
+            limits.append("Some data events are present, but a trail may record them for chosen buckets or functions only.")
+        if not a["types"]["Management"]:
+            warn.append("No management events, so changes to users, keys and settings would not show.")
+        if a["reads"]["true"] == 0 and a["reads"]["false"]:
+            warn.append("Every record is a change. The trail may have been set to leave out read calls, so looking around would not show.")
+        return limits, warn
 
     # ── what can be proved about the files ──
     def integrity(self) -> dict[str, dict]:
@@ -296,16 +355,10 @@ class Reading:
             mine = [n for n, i in self.files.items() if acct in i["accounts"] and "role" not in i]
             regions = {k: {"records": g["records"], "first": iso(g["first"]), "last": iso(g["last"]), "days_with_records": len(g["days"]),
                            "days_without": (g["last"] // 86_400_000_000 - g["first"] // 86_400_000_000 + 1) - len(g["days"])} for k, g in sorted(a["regions"].items())}
-            limits, warn, p = [f"Regions with records: {', '.join(regions)}. Any other region is either quiet or was never shared; these files can't tell which."], [], proof.get(acct)
-            if not a["data"].get("s3.amazonaws.com"):
-                warn.append("No S3 file-level events. File reads and downloads would not show, so their absence proves nothing.")
-            elif a["types"]["Data"]:
-                limits.append("Some data events are present, but a trail may record them for chosen buckets or functions only.")
-            if not a["types"]["Management"]:
-                warn.append("No management events, so changes to users, keys and settings would not show.")
-            if a["reads"]["true"] == 0 and a["reads"]["false"]:
-                warn.append("Every record is a change. The trail may have been set to leave out read calls, so looking around would not show.")
-            if p is None:
+            (limits, warn), p = self.coverage(acct, a, regions), proof.get(acct)
+            if self.cloud != "aws":
+                check = f"not possible: {self.name} exports come with no hashes to check against"
+            elif p is None:
                 check = "not checked: no digest files were shared"
                 warn.append("No digest files were shared, so nothing shows whether log files were changed, deleted or left out.")
             else:

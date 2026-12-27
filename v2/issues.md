@@ -200,6 +200,38 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Fix:** nesting is measured before parsing, and anything deeper than 200 levels is refused with a reason.
 - **Test:** `test_hostile_nesting` in `ingest/tests/test_more.py`.
 
+### RIR-060 No AWS searches or playbooks (medium)
+
+- **Fix:** `mcp/cloudwork.py` and two tools for all three clouds. `cloud_activity` shows changes and whether each was undone, refused calls, first-seen values, and a timeline. `follow_access` traces a key, token or identity up to what made it and down through what it made. Six cloud playbooks and `sift/guides/cloud-logs.md`.
+- **Found by testing on logs we didn't write** (Stratus Red Team in a lab AWS account): snapshots weren't matched to their deletion, bucket policies were filed as permissions, and console logins, opened firewalls and trust anchors weren't sorted. All fixed.
+- **Remaining limit:** in Entra audit logs the link from a person to a secret they planted rests on the same user and address, because the log doesn't name the token. The answer says so.
+- **Test:** `mcp/tests/test_cloud.py`, and `test_cloudtrail_case`, which also runs every call in the cloud playbooks.
+
+### RIR-061 Nothing looked for AI attack tools (medium)
+
+- **Fix:** `automation_signs` answers `named_tool`, `automated` or `cant_tell`, with the evidence. Marks are in `mcp/ai_marks.json`, each with a source.
+- **Rules:** speed alone never names a tool. A name needs two kinds of mark, the mark on three or more kinds of call, or a mark plus two separate attack patterns within an hour. It never says an AI was in control.
+- **Found while testing:** with a looser rule, one stray mark on the same address as a normal audit tool was named as ARTEX.
+- **Test:** `test_automation`, `test_weak_support_never_names_a_tool`
+
+### RIR-063 and RIR-064 No Azure or Google Cloud reader (medium)
+
+- **Fix:** `ingest/clouds.py`, kinds `azure` and `gcp`, on the same base as CloudTrail. Azure: storage exports, `az` output, Entra and Graph downloads, split by subscription and tenant. Google Cloud: bucket exports and `gcloud logging read --format=json`, by project, folder or organization. Each says which kinds of log are missing.
+- **Checked against:** the parser test samples in Elastic's public integrations, read but not copied here.
+- **Remaining limit:** neither cloud signs its exports, so changed or missing files can't be proved.
+- **Test:** `ingest/tests/test_clouds.py`
+
+### RIR-066 Outdated ATT&CK numbers in the playbooks (low)
+
+- **Problem:** ATT&CK 19 replaced T1562 and T1070.001. Two older playbooks still used them.
+- **Fix:** T1685 and T1685.005. All playbook numbers were checked against ATT&CK 20.2.
+
+### RIR-067 CloudTrail records without an event ID were skipped (medium)
+
+- **Problem:** records in the oldest CloudTrail format have no `eventID`. A file of them stayed on the unread list, and mixed ones counted as unreadable.
+- **Fix:** their content is used as the ID.
+- **Test:** `test_three_clouds_in_one_folder`
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
@@ -209,11 +241,14 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-060 | medium | CloudTrail loads with its own fields and a check for missing files and regions, but there are no AWS searches or playbooks. The agent writes its own queries from a one-page guide | Five searches, six playbooks |
-| RIR-063 | medium | No Azure reader: activity log, Entra sign-ins (four kinds) and audit logs, storage and Key Vault logs | A reader that fills the same cloud fields |
-| RIR-064 | medium | No Google Cloud reader: audit logs from bucket exports or `gcloud logging read` | The same |
-| RIR-065 | low | CloudTrail reader: no CSV from the console. Trying a folder stops after 60 seconds (about 700 MB of text), so what is missing is only complete after loading. Reads about 11 MB of text a second, twice. Tested on made-up files, never on real AWS logs | Test on a public dataset, then speed it up if needed |
-| RIR-061 | medium | Nothing looks for agentic attack frameworks (ARTEX and similar) or machine-speed activity | See the cloud proposal |
+
+### From testing the cloud work, 27 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-065 | medium | The cloud readers have seen one genuine data set (2,900 CloudTrail records from a lab account), public samples of single records, and files we made. No CSV or YAML. Trying a folder stops after 60 seconds, about 700 MB of text | Real Azure and Google Cloud exports; speed it up if needed |
+| RIR-068 | medium | The AI attack tool cases were written by the author of the detector, from published reports. The marks can be changed by an attacker, and the list is updated by hand | Score it on logs from someone else's ARTEX test; review the list each month |
+| RIR-069 | medium | The cloud searches ran on the stand-in database only. Some checks read just the first 5,000 matching records, and say so | Run `check` on a real OpenSearch; page through instead |
 
 ### From the code review, 25 December 2026
 
@@ -223,7 +258,7 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 | RIR-011 | high | The skeptic uses the main agent's token, so an agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | RIR-012 | high | Approvals aren't signed. Root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | RIR-013 | medium | The agent can read its own token, which could end up in the model's context | A local helper that adds the token |
-| RIR-014 | medium | One access level for all 37 tools, valid 72 hours by default | Narrower, shorter tokens |
+| RIR-014 | medium | One access level for all 40 tools, valid 72 hours by default | Narrower, shorter tokens |
 | RIR-015 | medium | Issuing and shutting off agents isn't logged | An identity log |
 | RIR-016 | medium | Names given to `case.py --by` aren't checked. No SSO or MFA | Real sign-in on the host |
 | RIR-017 | medium | One database account reads every case, so only server code keeps cases apart | An account per case |

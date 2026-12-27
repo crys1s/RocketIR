@@ -1,0 +1,13 @@
+{
+  "about": "Marks left by named attack tools. All of them can be changed by whoever runs the tool, so one alone proves nothing. Check the sources and add new ones; keep a date and a source on each.",
+  "checked": "2026-12-27",
+  "marks": [
+    {"tool": "ARTEX", "kind": "user agent", "fields": ["user_agent"], "starts": "artex-enrich/", "says": "Web enrichment request", "source": "https://microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse"},
+    {"tool": "ARTEX", "kind": "user agent", "fields": ["user_agent"], "starts": "norma/", "says": "Built-in web fetch", "source": "https://microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse"},
+    {"tool": "ARTEX", "kind": "file or object name", "fields": ["file_path", "proc_cmd", "url", "cloud_target"], "has": "artex-probe-", "says": "Probe file, usually followed by five digits", "source": "https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"},
+    {"tool": "ARTEX", "kind": "account name", "fields": ["user", "cloud_target", "cloud_session", "cloud_identity"], "has": "artexprobe", "says": "Probe account", "source": "https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks"},
+    {"tool": "an AI coding assistant", "kind": "session name", "fields": ["cloud_session"], "is": "claude-session", "says": "Session name seen in an AI-assisted AWS intrusion", "source": "https://www.sysdig.com/blog/ai-assisted-cloud-intrusion-achieves-admin-access-in-8-minutes"},
+    {"tool": "Stratus Red Team", "kind": "user agent", "fields": ["user_agent"], "starts": "stratus-red-team", "says": "A public attack simulator, often a planned test. It is not AI", "source": "https://github.com/DataDog/stratus-red-team"}
+  ],
+  "placeholder_accounts": {"ids": ["123456789012", "210987654321"], "says": "An account number from documentation, which AI models make up when they don't know the real one", "source": "https://www.sysdig.com/blog/ai-assisted-cloud-intrusion-achieves-admin-access-in-8-minutes"}
+}

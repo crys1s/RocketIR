@@ -17,7 +17,7 @@ Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──�
 |---|---|---|
 | `compose.yaml`, `images/` | OpenSearch, accounts, ingest, MCP server, log receiver, Ollama | Container host |
 | `ingest/` | Host map, field splitting, completeness check, clock check, unknown-log loader, memory loader | Container host |
-| `mcp/` | 37 tools: the agent's own queries, artifacts, rare values, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
+| `mcp/` | 40 tools: the agent's own queries, artifacts, rare values, cloud logs, unknown logs, export, findings, challenges, leads, messages, questions | Container host |
 | `host/` | Host setup, case numbers, evidence hashes, agent identities, log cross-check, disk and memory processing | Container host |
 | `report/` | Word report and Excel workbook from approved findings | Container host |
 | `sift/` | Separate agent spaces, firewall, call log, rules, guides, the skeptic agent, `rir`, `rir-ok`, `rir-brief`, `rir-run`, `rir-survey` | SIFT VM |
@@ -341,20 +341,28 @@ tests it. Then ordinary code, not the model, reads every line.
   file doesn't state. Look at one record yourself before relying on a new log type.
 - **Not covered:** packet captures and other binary files. Convert those to text first, for example with Zeek.
 
-### AWS CloudTrail
+### Cloud logs
 
-Put every shared CloudTrail file in one folder, such as `/srv/rir/evidence/<case>/logs/aws/`, in any layout. S3 log files,
-`lookup-events` output and one record per line all work. RocketIR never connects to AWS and needs no AWS keys.
+Put shared files in one folder for each cloud, such as `/srv/rir/evidence/<case>/logs/aws/`, in any layout. RocketIR never
+connects to a cloud and needs no cloud keys.
 
-- **One piece of evidence for each account.** It shows on the evidence list and must be checked before the report, like a host.
+| Cloud | Reads |
+|---|---|
+| AWS | CloudTrail files from S3, and `lookup-events` output |
+| Azure and Entra | Files from a diagnostic setting, `az monitor activity-log list`, and sign-in or audit logs downloaded as JSON |
+| Google Cloud | Audit logs exported to a bucket, and `gcloud logging read --format=json` |
+
+- **One piece of evidence for each account, subscription, tenant or project.** It shows on the evidence list and must be checked before the report, like a host.
 - **Repeats are removed**, and two different records with the same ID are kept and marked.
-- **It says what is missing:** regions with records, days without any, S3 file reads that were never recorded.
-- **Digest files prove more.** Copy the `CloudTrail-Digest` folder too, and RocketIR lists files AWS delivered that you don't have,
+- **It says what is missing:** regions or kinds of log with no records, and reads that were never recorded.
+- **AWS digest files prove more.** Copy the `CloudTrail-Digest` folder too, and RocketIR lists files AWS delivered that you don't have,
   and files changed since. To check AWS's signatures as well, save the public keys in the same folder:
   `aws cloudtrail list-public-keys --start-time ... --end-time ... > keys.json`, once for each region.
 - **The newest digest in each region can't be verified**, because its signature is written in the next one.
-- **Not covered yet:** CSV from the console (download JSON), pulling logs from S3, and AWS searches and playbooks. The agent writes its
-  own queries, with a short guide in `sift/guides/aws-logs.md`.
+- **Three tools for all clouds:** `cloud_activity`, `follow_access` and `automation_signs`, with six playbooks.
+- **`automation_signs` is careful on purpose.** It looks for tools such as ARTEX and for machine speed. It names a tool only with
+  enough support, and never says an AI was in control, because logs can't show that.
+- **Not covered yet:** CSV or YAML (export JSON), and pulling logs straight from a cloud.
 
 ### Very large files
 
@@ -487,7 +495,7 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 | Any investigator can decide on any finding on the case | A colleague's key can approve a low-confidence finding nobody challenged | Limit who decides, and ask for a written reason to skip a check |
 | The skeptic uses the main agent's token | An agent could record its own challenge. Only `crosscheck` shows it, afterwards | A separate Linux account for the skeptic |
 | The agent can read its own token | It could end up in the model's context | A local helper that adds the token |
-| One access level, valid for 72 hours by default | Every agent can use all 37 tools | Narrower, shorter tokens |
+| One access level, valid for 72 hours by default | Every agent can use all 40 tools | Narrower, shorter tokens |
 | Approvals aren't signed | Someone with root on the container host could edit a decision and its hash together | Signed, chained decisions |
 | Issuing and shutting off agents isn't logged | No record of who had access, or when | An identity log |
 | Names given to `case.py --by` aren't checked | Host records show who someone said they were. There is no SSO or MFA | Real sign-in on the host |
@@ -514,6 +522,7 @@ Built without access to these, so expect to fix something on first use:
 - A full disk image through `host/process.sh`, or OpenRelik's actual output
 - A real model inside the SIFT machine. Opus and Sonnet were tested against the server from outside it, and Ollama models not at all
 - Codex
+- Real Azure or Google Cloud exports, and a real model on any cloud case. AWS was tested with 2,900 real records from a lab account
 - Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
 - The skeptic agent with a real model
 - A real model working out a log format. The formats in the tests were written by hand
@@ -530,6 +539,9 @@ python lab/make_case.py /tmp/ev /tmp/hay /tmp/answer.json 101         # leave ou
 
 Put the `.plaso` files in the case's evidence folder and run `host/process.sh` on each. It copies and exports them instead of parsing a disk.
 Copy each Hayabusa CSV into the matching `processed/<case>/<name>/` folder, then load the case as usual.
+
+`lab/cloud_cases.py` makes six small cloud cases with answers: three AWS attacks, a harmless one, Azure and Google Cloud.
+`mcp/tests/test_cloud.py` checks the cloud tools against them.
 
 `lab/score.py <server url> <ca.crt> <token file>=<answer.json> ...` asks the server for each step of the attack and checks what comes back.
 It uses no model. A pass means the evidence can be found, not that a model would find it. Change one thing, then score the same cases and some new ones.

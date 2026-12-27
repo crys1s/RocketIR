@@ -15,8 +15,14 @@ Each says what to answer, what to run, what innocent things look the same, what 
 | Archives, uploads, USB drives, large copies | [data-theft.md](data-theft.md) |
 | A cleared log, a gap in time, or file times that don't fit | [hidden-tracks.md](hidden-tracks.md) |
 | Encrypted files, ransom notes, deleted backups | [ransomware.md](ransomware.md) |
+| A cloud key, account or token used from somewhere new | [cloud-stolen-access.md](cloud-stolen-access.md) |
+| New cloud roles, policies or app permissions | [cloud-privileges.md](cloud-privileges.md) |
+| New cloud users, keys, app secrets or functions | [cloud-staying-in.md](cloud-staying-in.md) |
+| Buckets, storage or snapshots read or shared | [cloud-data-theft.md](cloud-data-theft.md) |
+| AI models or large servers nobody ordered | [cloud-ai-and-servers.md](cloud-ai-and-servers.md) |
+| Cloud logging stopped, narrowed or deleted | [cloud-log-tampering.md](cloud-log-tampering.md) |
 
-Web servers: [../web-logs.md](../web-logs.md). AWS: [../aws-logs.md](../aws-logs.md). Mail compromise in Microsoft 365 isn't covered here.
+Web servers: [../web-logs.md](../web-logs.md). Cloud: [../cloud-logs.md](../cloud-logs.md). Mail compromise in Microsoft 365 isn't covered here.
 
 The lines in `text` blocks are tool calls: the tool's name, then its arguments. Replace IMAGE, USER, FILE, ADDRESS, START and END.
 They are where to begin, not the whole job. Write your own `run_query` as soon as you have something exact to look for.

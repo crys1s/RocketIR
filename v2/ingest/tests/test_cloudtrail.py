@@ -107,7 +107,7 @@ class CloudTrail(Base):
     def test_bad_input(self):
         (self.root / "x.csv").write_text("Event name,Event time\nA,B\n"); (self.root / "y.json").write_text('{"hello": 1}'); (self.root / "z.json.gz").write_bytes(gzip.compress(b'{"Records": [' + json.dumps(event(1)).encode() + b","  )[:-12])
         (self.root / "deep.json").write_text("[" * 100_000); r = self.go("try"); self.assertEqual(r["status"], "needs_work", r); self.assertIn("No CloudTrail records", r["problems"][0])
-        self.put("a.json", [event(2), {"no": "id"}]); self.assertIn("aren't CloudTrail events", self.go("try")["problems"][0])
+        self.put("a.json", [event(2), {"no": "id"}]); self.assertIn("aren't CloudTrail records", self.go("try")["problems"][0])
         self.put("a.json", [event(n) for n in range(2, 60)] + [{"no": "id"}]); r = self.go(); self.assertEqual((r["status"], r["records"]), ("loaded", 58)); self.assertIn("4 file(s) could not be read", " ".join(r["warnings"])); self.assertNotIn("logs/x.csv", self.logs())
         for bad in ("aws/", "logs/nope/", "logs/../../other/"):
             with self.assertRaises(loader.BadFormat): self.go("try", bad)

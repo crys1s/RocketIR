@@ -125,8 +125,8 @@ follow the evidence when it points elsewhere.
 ## Other logs and memory
 Files under files_nobody_has_read are evidence. Don't ignore them.
 1. Run rir-survey on the file, then read the guide in /opt/rir/guides: big-files.md
-   for anything over 30 KB, web-logs.md for web servers and apps, aws-logs.md for
-   AWS CloudTrail, memory.md for memory captures.
+   for anything over 30 KB, web-logs.md for web servers and apps, cloud-logs.md for
+   AWS, Azure and Google Cloud, memory.md for memory captures.
 2. Work out the layout, each field's meaning and the timezone from what the file
    shows. If nothing shows the timezone, ask; if nobody knows, set it to unknown.
 3. Call try_log_format. Compare its records with the lines you read: source and
