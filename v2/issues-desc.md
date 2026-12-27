@@ -84,6 +84,9 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-068 | The AI attack tool check has only been tested on cases we made up ourselves |
 | RIR-069 | The cloud searches haven't run on a real OpenSearch database |
 
+**What we plan to do first:** make tests run by themselves, fix wrong cloud answers, load common exports, keep evidence safe,
+protect the agent and approvals, make a numbered release, then prove it on real evidence. The numbers are in [issues.md](issues.md).
+
 **From the audit on 27 December 2026**
 
 | Issue | What is wrong |

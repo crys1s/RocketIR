@@ -9,6 +9,8 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ### 27 December 2026: audit, nothing fixed yet
 
+**Planned:** a proposed order of work in seven stages, in [issues.md](issues.md).
+
 **Found:** RIR-070 to RIR-081. The largest are in the cloud work: the AI attack tool check, missing cloud actions, a missed theft, and refused export formats.
 
 **Checked:** a new made-up case with six hosts and AWS logs, through the containers (16 of 16 steps found, 69 of 69 playbook calls work). Also 40 harmless

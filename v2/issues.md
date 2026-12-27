@@ -237,6 +237,18 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
 These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR-017, RIR-018, RIR-049. RIR-011 stays, because an agent faking its own review matters with one user too.
 
+### Proposed order of work, 27 December 2026
+
+1. **Know when it breaks:** RIR-052, RIR-069. Keep the audit's random cases in `lab/`, with some held back.
+2. **Right cloud answers:** RIR-070 to RIR-073.
+3. **Common exports:** RIR-074, RIR-065.
+4. **Safe evidence:** RIR-075, RIR-076, RIR-050.
+5. **Agent and approvals:** RIR-077, RIR-042, RIR-011, RIR-081, RIR-079.
+6. **Release:** RIR-080, RIR-078, RIR-025 to RIR-027.
+7. **Proof on real evidence:** RIR-019, RIR-039, RIR-041, RIR-068.
+
+Large functions are split when their stage is built. The rest waits.
+
 ### From the second audit, 26 December 2026
 
 | Issue | Severity | Problem | Planned fix |
