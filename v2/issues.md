@@ -232,6 +232,45 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Fix:** their content is used as the ID.
 - **Test:** `test_three_clouds_in_one_folder`
 
+### RIR-052 No tests ran on GitHub (low)
+
+- **Fix:** `.github/workflows/tests.yml` runs every unit test, every playbook call and 30 new random cloud cases on each push.
+- **Remaining limit:** it uses the stand-in database.
+
+### RIR-070 One automation answer for the whole case (high)
+
+- **Seen:** 38 of 40 random harmless cases came back `automated`, and so did an attack that left no sign.
+- **Fix:** `mcp/autosigns.py` groups signs that share an address or key into actors, and judges each. Each says whether it names itself as a normal tool, and whether it is new. Two signs were added: one key used from many addresses, and dry-run permission tests spread over an hour.
+- **Remaining limit:** an attacker who changes the marks, goes slowly, changes address and avoids odd calls leaves nothing to find. The answer says so.
+- **Test:** `test_answers_for_each_actor`, `test_random_cases`
+
+### RIR-071 A harmless case could be blamed on a tool (high)
+
+- **Seen:** 2 of 40 harmless cases were named as ARTEX.
+- **Fix:** only marks support a name: two kinds of mark, or one on three kinds of call. Marks from different addresses count together only if at least one is more than a web request. When every mark is a web request, the answer says that shows a visit, not a break-in.
+- **Test:** `test_random_cases`, `test_weak_support_never_names_a_tool`
+
+### RIR-072 Many cloud changes were only counted (high)
+
+- **Fix:** `mcp/cloudkinds.py` covers far more actions, checked with `lab/check_kinds.py`. Every change on no list is named in `not_sorted`, rarest first.
+- **Remaining limit:** the list was tuned on the same public rules it is scored on, so expect a lower share on actions no rule covers.
+- **Test:** `test_kinds`, `test_unsorted_changes_are_named`
+
+### RIR-073 A stolen server role reading files was missed (high)
+
+- **Fix:** `server_keys()` flags a server's credentials used from a second address, from an address people work from, or by a desktop program. `data_reads` lists who read files, new addresses first.
+- **Checked on:** the public data set that showed the problem. Its addresses are all masked as one, so only the desktop program is real evidence there.
+- **Remaining limit:** AWS servers only. Functions, containers, Azure and Google Cloud aren't covered. A thief working from the server itself looks normal.
+- **Test:** `test_server_credentials_used_elsewhere`
+
+### RIR-074 Common cloud exports were refused (high)
+
+- **Fix:** `ingest/exports.py` takes the original out of a wrapper, or puts a rewritten record's columns back under the cloud's own names. Rewritten records are marked `cloud_export`, and lose to the original when both are present (AWS only; the other clouds have no shared ID).
+- **Safety:** YAML anchors, tags and deep nesting are refused, and a name can't break out of an Athena struct.
+- **Checked on:** Elastic's own output from its public test files, for all three clouds. The other formats are rebuilt from documentation, not real exports.
+- **Remaining limit:** no Parquet or Avro.
+- **Test:** `ingest/tests/test_exports.py`
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
@@ -239,9 +278,9 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 
 ### Proposed order of work, 27 December 2026
 
-1. **Know when it breaks:** RIR-052, RIR-069. Keep the audit's random cases in `lab/`, with some held back.
-2. **Right cloud answers:** RIR-070 to RIR-073.
-3. **Common exports:** RIR-074, RIR-065.
+1. **Know when it breaks:** RIR-052 (done), RIR-069. Keep the audit's random cases in `lab/`, with some held back.
+2. **Right cloud answers:** RIR-070 to RIR-073 (done).
+3. **Common exports:** RIR-074 (done), RIR-065.
 4. **Safe evidence:** RIR-075, RIR-076, RIR-050.
 5. **Agent and approvals:** RIR-077, RIR-042, RIR-011, RIR-081, RIR-079.
 6. **Release:** RIR-080, RIR-078, RIR-025 to RIR-027.
@@ -258,19 +297,14 @@ Large functions are split when their stage is built. The rest waits.
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-065 | medium | The cloud readers have seen one genuine data set (2,900 CloudTrail records from a lab account), public samples of single records, and files we made. No CSV or YAML. Trying a folder stops after 60 seconds, about 700 MB of text | Real Azure and Google Cloud exports; speed it up if needed |
+| RIR-065 | medium | The cloud readers have seen one genuine data set (2,900 CloudTrail records from a lab account), public samples of single records, and files we made. CSV and YAML exports are tested only on files we built from documentation. Trying a folder stops after 60 seconds, about 700 MB of text | Real Azure and Google Cloud exports; speed it up if needed |
 | RIR-068 | medium | The AI attack tool cases were written by the author of the detector, from published reports. The marks can be changed by an attacker, and the list is updated by hand | Score it on logs from someone else's ARTEX test; review the list each month |
 | RIR-069 | medium | The cloud searches ran on the stand-in database only. Some checks read just the first 5,000 matching records, and say so | Run `check` on a real OpenSearch; page through instead |
-| RIR-070 | high | `automation_signs` gives one answer for the whole case. 38 of 40 random harmless cases came back `automated` because of Terraform and similar. An attacker who changed the tool's marks and used proxies left no sign, and the answer was still `automated` | Answer for each identity and address; report expected automation apart |
-| RIR-071 | high | 2 of 40 harmless cases were named as ARTEX: one stray mark on an office address plus two harmless patterns | Require marks of two kinds, or one mark on three kinds of call. Patterns alone never support a name |
-| RIR-072 | high | `cloud_activity` sorts only part of the actions that public detection rules name. Elastic: AWS 100 of 304, Azure 16 of 56, Google 24 of 42. Sigma: AWS 34 of 84, Azure 10 of 160, Google 8 of 62. Rough counts, some are reads. The rest appear only as a count with five names | Add the missing actions by group, and list every unsorted change by name |
-| RIR-073 | high | A public CloudTrail set of a stolen server role reading storage (103 records) gave no changes and `cant_tell`. Nothing checks a server's role used from outside its servers, and bulk object reads aren't flagged | Flag role sessions used from an outside address, and bulk reads |
-| RIR-074 | high | Refused: CloudTrail from EventBridge, Splunk, Elastic, CloudWatch Logs, Security Lake, console CSV and Athena; Azure from Log Analytics, the Entra portal and Purview; Google from `gcloud` YAML and BigQuery. The error can say "Damaged or not JSON" about a sound file | Unwrap the common ones, read CSV and YAML, and name the format in the refusal |
 | RIR-075 | medium | A log edited or deleted after loading stays `ready`. Only `case.py evidence verify` on a registered file finds it | Compare size and hash at `start_case` and before a report |
 | RIR-076 | medium | Killing the loader leaves the item `loading` for good, with part of its records searchable. A failed reload also removes the earlier good copy. These items aren't on the closing checklist | Load beside the old copy and swap at the end; reset stale loads |
 | RIR-077 | medium | Attacker text reaches the model as written, including right-to-left marks, zero-width characters and terminal codes (`try_log_format`, `cloud_activity`, `search_events`). Answers carry no label saying which text came from evidence. Only the written instructions warn about it | Escape those characters and label evidence text in every answer |
 | RIR-078 | low | `try_log_format` returns about 15 KB for 5 accounts in 40 regions | Shorten the lists |
-| RIR-079 | medium | `loader.cloud`, `cloudwork.automation`, `report`, `follow` and `evidence_list` have 48 to 78 branches each. Four agent hooks have no unit test. Line coverage is 83%. About 100 type complaints | Split the large functions; test the hooks |
+| RIR-079 | medium | `loader.cloud`, `report`, `follow` and `evidence_list` have 48 to 78 branches each. (`automation` was split up with RIR-070.) Four agent hooks have no unit test. Line coverage is 83%. About 100 type complaints | Split the large functions; test the hooks |
 | RIR-080 | medium | No version tags, releases, update path or SECURITY.md. No health check on the MCP server and no metrics | Tag releases, write an update command and a security policy, add a health check |
 | RIR-081 | medium | At approval, nothing grades how well a finding traces to its records, and a finding based on an empty search isn't tied to what was loaded. Valhuntir 0.6.7 does both | Show a grade in `rir-ok`; store the evidence each empty search covered |
 
@@ -329,7 +363,6 @@ Large functions are split when their stage is built. The rest waits.
 | RIR-049 | medium | Entries in the audit logs aren't linked, so an edit or a cut inside one log shows only when `crosscheck` compares it with the others | Put the previous entry's hash in each entry |
 | RIR-050 | medium | No backup or restore for the index, findings, approvals or custody records | A backup command with a tested restore |
 | RIR-051 | low | RocketIR's containers don't check OpenSearch's certificate (`OPENSEARCH_VERIFY: "false"`). They share a private network, so the risk is small until the database moves | Give the containers the certificate and check it |
-| RIR-052 | low | No tests run on GitHub, so a push can break something unnoticed | Run the unit tests and the playbook check on every push |
 
 ### From building the spending limit, 26 December 2026
 

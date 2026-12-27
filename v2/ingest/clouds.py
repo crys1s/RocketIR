@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timezone
 
 import cloudtrail
+import exports
 from cloudtrail import base, of, when
 from formats import nested
 from ingest import flat, to_ip
@@ -24,7 +25,7 @@ def moment(text) -> datetime | None:
     """ISO, or the US style that some Entra exports use. Both are UTC unless they say otherwise."""
     if t := when(text):
         return t
-    for f in ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S"):
+    for f in ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y, %I:%M:%S.%f %p", "%m/%d/%Y, %I:%M:%S %p", "%Y-%m-%d %H:%M:%S %Z", "%Y-%m-%d %H:%M:%S.%f %Z"):
         try:
             return datetime.strptime(str(text), f).replace(tzinfo=timezone.utc)
         except ValueError:
@@ -53,6 +54,8 @@ def in_list(d, *path):
 class Azure(cloudtrail.Reading):
     cloud, name, log_type = "azure", "Azure or Entra", "azure and entra logs"
     marks = ("category", "operationName", "eventTimestamp", "createdDateTime", "activityDateTime", "tenantId")
+
+    rewritten = staticmethod(exports.to_azure)
 
     def usable(self, r):
         if not isinstance(r, dict) or not self.time(r):
@@ -96,7 +99,7 @@ class Azure(cloudtrail.Reading):
             code = first(of(p, "statusMessage", "error", "code"), of(p, "resultReason"), status if str(status) not in ("None", "0") else None, of(r, "resultDescription"), "Failed")
         resource = first(in_list(p, "targetResources", "userPrincipalName"), in_list(p, "targetResources", "displayName"), in_list(p, "targetResources", "id"), of(p, "resourceDisplayName") if signing_in else None, of(p, "requestUri"), of(r, "uri"), of(r, "resourceId"))
         op = str(action or "").lower()
-        read = "true" if op.endswith("/read") or kind in ("StorageRead",) or "GraphActivity" in kind and verb in (None, "GET") or op.endswith(("get", "list")) and kind == "AuditEvent" \
+        read = "true" if op.endswith("/read") or kind in ("StorageRead",) or "GraphActivity" in kind and verb in (None, "GET") or re.search(r"(get|list)(versions|deleted)?$", op) and kind == "AuditEvent" \
             else None if signing_in else "false"
         ip = first(of(r, "callerIpAddress"), of(p, "ipAddress"), of(p, "callerIpAddress"), of(who, "ipAddress"), of(r, "httpRequest", "clientIpAddress"), of(claims, "ipaddr"))
         uti = first(of(claims, "uti"), of(p, "signInActivityId"))
@@ -148,8 +151,10 @@ def of_dict(d, *path) -> dict:
 class Google(cloudtrail.Reading):
     cloud, name, log_type, marks = "gcp", "Google Cloud", "google cloud logs", ("insertId", "logName", "protoPayload")
 
+    rewritten = staticmethod(exports.to_google)
+
     def usable(self, r):
-        return r if isinstance(r, dict) and isinstance(r.get("logName"), str) and moment(first(r.get("timestamp"), r.get("receiveTimestamp"))) else None
+        return r if isinstance(r, dict) and not any(str(k).lower().startswith("protopayload_") for k in r) and isinstance(r.get("logName"), str) and moment(first(r.get("timestamp"), r.get("receiveTimestamp"))) else None
 
     def event_id(self, r):
         return f"{r['logName']} {r.get('timestamp')} {r['insertId']}" if of(r, "insertId") else None                 # Google calls entries with these three the same one

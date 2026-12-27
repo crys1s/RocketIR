@@ -2,3 +2,4 @@ opensearch-py>=2.4,<4
 google-re2>=1.1,<2
 tzdata
 ijson>=3.3,<4
+PyYAML>=6.0.2,<7

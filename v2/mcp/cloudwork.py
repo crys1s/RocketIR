@@ -1,30 +1,20 @@
-"""Questions about cloud logs that need more than one query: what changed, where a key came from and led to, and signs of automation.
+"""Questions about cloud logs that need more than one query: what changed, who read files, where a key came from and led to.
+Signs of automation are in autosigns.py, and the list of calls that matter in cloudkinds.py.
 Works on the shared cloud_ fields, so AWS, Azure and Google Cloud are treated alike. `find(filters, **body)` runs one search on the case."""
 from __future__ import annotations
 
 import collections
-import json
 import re
 from datetime import datetime, timedelta
-from pathlib import Path
+
+from autosigns import automation, load_marks  # noqa: F401  (server.py and the tests reach them from here)
+from cloudkinds import FILE_READS, KINDS, READS, kind_of
 
 IS_CLOUD = {"exists": {"field": "cloud_account"}}
 WHO = ("user", "cloud_identity", "cloud_key", "cloud_session", "cloud_role", "cloud_behind")
 SPAN = {"first": {"min": {"field": "@timestamp"}}, "last": {"max": {"field": "@timestamp"}}}
 PERMISSION = re.compile(r"denied|unauthori[sz]|forbidden|notauthorized|authfail|authorizationfailed|unauthenticated|^40[13]$", re.I)
 SIGN_IN_ERROR = re.compile(r"^\d{5,7}$")                                              # Entra's numbers, such as 50126 or 7000215
-READS = ("InvokeModel", "InvokeModelWithResponseStream", "Converse", "ConverseStream", "GetSecretValue", "GetParameter", "GetParameters", "GetPasswordData", "SecretGet", "KeyGet",
-         "AccessSecretVersion", "google.cloud.secretmanager.v1.SecretManagerService.AccessSecretVersion", "GenerateAccessToken", "SignBlob", "SignJwt")          # reads that matter as much as a change
-KINDS = [(k, re.compile(p, re.I)) for k, p in (
-    ("logging and defences", r"st(op|art)logging|create(trail|flowlogs)|bucketlifecycle|insightselectors|(delete|update|put).{0,20}(trail|eventselector|flowlog|detector|sink|diagnosticsetting|configurationrecorder|loggroup|publishingdestination)|diagnosticsettings/delete|disable.{0,20}(guardduty|securityhub|macie|alarm)|configservicev2\.(delete|update)"),
-    ("AI models", r"invokemodel|converse|bedrock|modelaccess|foundationmodel|\.predict|cognitiveservices"),
-    ("secrets read", r"getsecretvalue|getparameters?$|getpassworddata|secretget|keyget|accesssecretversion|listkeys/action|listsecrets?/action"),
-    ("keys and sign-in", r"consolelogin|trustanchor|rolesanywhere|accesskey|loginprofile|credential|serviceaccountkey|sshpublickey|mfadevice|authentication method|generateaccesstoken|signblob|signjwt|password|federated"),
-    ("data shared or copied", r"(add|remove)permission|snapshot|bucketpolicy|bucketacl|publicaccessblock|storage\.setiam|buckets?\.(setiam|update|patch)|replication|dbinstancetos3|exporttask|permission.*(image|ami)|imageattribute"),
-    ("people, roles and permissions", r"(create|update|delete)(user|role|group)\b|(create|delete)policy|defaultpolicyversion|roletoinstanceprofile|assumerolepolicy|(attach|detach|put|delete).{0,8}policy$|usertogroup|roleassignment|member to role|setiampolicy|consent|app role assignment|owner to|createserviceaccount|add (user|service principal|application)$|set iam policy"),
-    ("data or servers destroyed", r"deletebucket$|deletedb(instance|cluster)|terminateinstances|deletevolume|deleteobjects?$|schedulekeydeletion|(vaults|storageaccounts|virtualmachines|servers)/delete|(buckets|instances|disks)\.delete"),
-    ("network opened or closed", r"securitygroup(in|e)gress|networkaclentry|securityrules/|firewalls\.(insert|patch|update|delete)"),
-    ("code and servers", r"registerimage|updatefunction|createfunction|eventsourcemapping|runinstances|instances\.insert|virtualmachines/(write|runcommand)|sendcommand|startsession|userdata|modifyinstanceattribute|setmetadata|cloudfunctions|websites|sites/write|createstack|launchtemplate"))]
 UNDO = {"create": "delete", "attach": "detach", "add": "remove", "put": "delete", "run": "terminate", "start": "stop", "enable": "disable", "authorize": "revoke", "stop": "start"}
 
 
@@ -35,9 +25,6 @@ def undoes(action: str) -> str | None:
         return {"write": f"{head}/delete", "delete": f"{head}/write"}.get(last)
     verb = next((v for v in UNDO if last.startswith(v)), None)
     return head + dot + UNDO[verb] + last[len(verb):] if verb else None
-
-
-BUILDERS = re.compile(r"terraform|pulumi|cloudformation|ansible|crossplane|prowler|scoutsuite|steampipe|cloud-?custodian|deployment.?manager", re.I)
 
 
 def who(value: str) -> dict:
@@ -55,10 +42,6 @@ def stamp(b: dict, name: str) -> str | None:
 
 def when(text: str) -> datetime:
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
-
-
-def kind_of(action: str) -> str | None:
-    return next((k for k, p in KINDS if p.search(action or "")), None)
 
 
 # ── what was refused, what is new, what changed ──────────────────────────────
@@ -97,7 +80,7 @@ def first_seen(find, filters: list, start: str, limit: int) -> tuple[list, list]
 def changes(find, filters: list, limit: int, most: int = 5000) -> tuple[list, list, dict]:
     q = [*filters, {"bool": {"minimum_should_match": 1, "should": [{"term": {"read_only": "false"}}, {"terms": {"action": list(READS)}}]}}, {"bool": {"must_not": [{"exists": {"field": "error_code"}}]}}]
     r = find(q, size=most, sort=[{"@timestamp": "asc"}], track_total_hits=True, _source=["@timestamp", "action", "user", "cloud_key", "cloud_new_key", "cloud_target", "src_ip", "cloud_via", "image", "cloud_region"])
-    hits, total, notes, groups, plain = r["hits"]["hits"], r["hits"]["total"]["value"], [], {}, collections.Counter()
+    hits, total, notes, groups, plain = r["hits"]["hits"], r["hits"]["total"]["value"], [], {}, {}
     if total > len(hits):
         notes.append(f"Only the first {len(hits):,} of {total:,} changes were read. Narrow it by time or identity to see the rest.")
     done = collections.defaultdict(list)                                               # (undoing action, target) -> times
@@ -108,7 +91,9 @@ def changes(find, filters: list, limit: int, most: int = 5000) -> tuple[list, li
     for h in hits:
         s, kind = h["_source"], kind_of(h["_source"].get("action", ""))
         if not kind:
-            plain[s.get("action", "unknown")] += 1
+            x = plain.setdefault(s.get("action", "unknown"), {"action": s.get("action", "unknown"), "times": 0, "by": set(), "first": s["@timestamp"], "ref": h["_id"]})
+            x["times"] += 1
+            x["by"].add(s.get("user"))
             continue
         g = groups.setdefault((kind, s.get("action"), s.get("user"), s.get("cloud_target"), s.get("cloud_key")), {"kind": kind, "action": s.get("action"), "by": s.get("user"), "target": s.get("cloud_target"), "key": s.get("cloud_key"),
                               "made": s.get("cloud_new_key"), "where": s.get("image"), "from": s.get("src_ip") or s.get("cloud_via"), "times": 0, "first": s["@timestamp"], "ref": h["_id"]})
@@ -117,12 +102,68 @@ def changes(find, filters: list, limit: int, most: int = 5000) -> tuple[list, li
         if back := undoes((g["action"] or "").lower()):
             later = [t for x in (g["target"], g["made"]) if x for t in done.get((back, x.lower()), []) if t >= g["last"]]
             g["undone"] = min(later) if later else "not seen"
-    rows = sorted(groups.values(), key=lambda g: g["first"])
+    rows, kinds = list(groups.values()), dict(collections.Counter(g["kind"] for g in groups.values()))
     if len(rows) > limit:
-        notes.append(f"Showing {limit} of {len(rows)} kinds of change. by_kind counts them all.")
+        order = [k for k, _ in KINDS]
+        rows = sorted(rows, key=lambda g: (order.index(g["kind"]) >= order.index("network opened or closed"), g["times"], order.index(g["kind"])))[:limit]
+        notes.append(f"Showing {limit} of {len(groups)} kinds of change. Rare ones come first, and network and server work is left out before the rest. by_kind counts them all.")
+    rows.sort(key=lambda g: g["first"])
     if plain:
-        notes.append(f"{sum(plain.values()):,} other changes were not sorted, mostly {', '.join(k for k, _ in plain.most_common(5))}. Look at them with view timeline.")
-    return [{k: v for k, v in g.items() if v is not None} for g in rows[:limit]], notes, dict(collections.Counter(g["kind"] for g in rows))
+        names = sorted(plain.values(), key=lambda x: (x["times"], x["first"]))
+        notes.append(f"{sum(x['times'] for x in names):,} changes of {len(names)} kinds are on no list of calls that matter. They are named in not_sorted, rarest first. Read the names.")
+        kinds["not_sorted"] = [{**x, "by": sorted(filter(None, x["by"]))[:3]} for x in names[:40]]
+        if len(names) > 40:
+            notes.append(f"{len(names) - 40} more names were cut: {', '.join(x['action'] for x in names[40:100])}")
+    return [{k: v for k, v in g.items() if v is not None} for g in rows], notes, kinds
+
+
+# ── who read files, and server credentials used away from the server ─────────
+
+SERVER = re.compile(r"^i-[0-9a-f]{8,17}$")                                             # AWS names a server's session after the server
+DESKTOP = re.compile(r"darwin|macos|windows nt|windows/1[01]|kali|parrot", re.I)
+
+
+def data_reads(find, filters: list, limit: int) -> tuple[list, list]:
+    """Who read files, from where. Only what was logged: most clouds don't record this unless it was switched on."""
+    f = [*filters, IS_CLOUD, {"terms": {"action": list(FILE_READS)}}, {"bool": {"must_not": [{"exists": {"field": "error_code"}}]}}]
+    r = find(f, size=0, track_total_hits=True, aggs={"x": terms("user", "src_ip", size=300, places=terms("cloud_target", size=5), programs=terms("agent_group", size=3))})
+    began = stamp(find([IS_CLOUD], size=0, aggs=SPAN)["aggregations"], "first")
+    rows, notes = [], []
+    for b in r["aggregations"]["x"]["buckets"]:
+        ip = b["key"][1]
+        seen = stamp(find([{"term": {"src_ip": ip}}], size=0, aggs=SPAN)["aggregations"], "first") if len(rows) < 60 else None
+        rows.append({"user": b["key"][0], "address": ip, "reads": b["doc_count"], "from": [x["key"] for x in b["places"]["buckets"]], "programs": [x["key"] for x in b["programs"]["buckets"]],
+                     "first": stamp(b, "first"), "last": stamp(b, "last"), **({"new_address": True} if seen and when(seen) - when(began) > timedelta(hours=24) else {})})
+    rows.sort(key=lambda x: (not x.get("new_address"), -x["reads"]))
+    if more := r["aggregations"]["x"].get("sum_other_doc_count"):
+        notes.append(f"{more:,} reads fall outside the 300 busiest pairs of user and address.")
+    if hidden := r["hits"]["total"]["value"] - sum(x["reads"] for x in rows) - (more or 0):
+        notes.append(f"{hidden:,} reads name no user or no address, so they aren't listed. Look at them with view timeline.")
+    if not rows:
+        notes.append("No file reads were logged. That does not mean no files were read: check whether recording them was switched on.")
+    return rows[:limit], notes
+
+
+def server_keys(find, filters: list) -> list[dict]:
+    """Temporary keys that belong to a server, used in a way a server doesn't."""
+    r = find([*filters, {"prefix": {"cloud_session": "i-"}}, {"exists": {"field": "src_ip"}}], size=0, aggs={"x": terms("cloud_session", "cloud_role", size=200, addresses=terms("src_ip", size=20), programs=terms("agent_group", size=10), keys=terms("cloud_key", size=20))})
+    out = []
+    for b in r["aggregations"]["x"]["buckets"]:
+        server, role = b["key"]
+        if not SERVER.match(server):
+            continue
+        ips, why = [x["key"] for x in b["addresses"]["buckets"]], []
+        if len(ips) > 1:
+            why.append(f"used from {len(ips)} addresses: {', '.join(ips[:5])}. A server normally keeps one")
+        shared = find([{"terms": {"src_ip": ips}}, {"exists": {"field": "user"}}, {"bool": {"must_not": [{"exists": {"field": "cloud_role"}}]}}], size=0, aggs={"u": terms("user", "src_ip", size=5)})["aggregations"]["u"]["buckets"]
+        if shared:
+            why.append(f"used from {shared[0]['key'][1]}, where {', '.join(sorted({x['key'][0] for x in shared}))} also works from. People and servers rarely share an address, except behind one office or VPN address")
+        if odd := [x["key"] for x in b["programs"]["buckets"] if DESKTOP.search(x["key"])]:
+            why.append(f"used by a program on a desktop system: {odd[0][:120]}")
+        if why:
+            out.append({"server": server, "role": role, "why": why, "calls": b["doc_count"], "keys": [x["key"] for x in b["keys"]["buckets"]][:5], "first": stamp(b, "first"), "last": stamp(b, "last"),
+                        "say": "Consistent with a server's credentials being used elsewhere. Check the server's own address before calling it theft"})
+    return out
 
 
 # ── where access came from, and what it led to ───────────────────────────────
@@ -201,124 +242,3 @@ def follow(find, start: str) -> dict:
         if "key" in n and len(n.get("addresses", [])) > 1:
             n["look"] = f"Used from {len(n['addresses'])} addresses"
     return {"came_from": up, "led_to": nodes, "others_from_the_same_addresses": others[:25], "notes": notes}
-
-
-# ── signs of automation and of named attack tools ────────────────────────────
-
-def windows(rows: list, minutes: int, enough, value):
-    """The busiest stretch of `minutes` where `value(rows in it)` is highest, if `enough`."""
-    rows, best, lo = sorted(rows, key=lambda x: x["t"]), None, 0
-    for hi in range(len(rows)):
-        while rows[hi]["t"] - rows[lo]["t"] > timedelta(minutes=minutes):
-            lo += 1
-        v = value(rows[lo:hi + 1])
-        if best is None or v > best[0]:
-            best = (v, rows[lo:hi + 1])
-    return best if best and enough(best[0]) else None
-
-
-def grab(find, filters: list, most: int = 5000) -> tuple[list, bool]:
-    r = find(filters, size=most, sort=[{"@timestamp": "asc"}], track_total_hits=True, _source=["@timestamp", "user", "cloud_key", "cloud_role", "src_ip", "action", "cloud_target", "error_code", "image", "user_agent"])
-    return [{**h["_source"], "ref": h["_id"], "t": when(h["_source"]["@timestamp"])} for h in r["hits"]["hits"]], r["hits"]["total"]["value"] > most
-
-
-def automation(find, marks: dict) -> dict:
-    signs, notes, cut = [], [], False
-
-    def sign(rule, strength, rows, says, **more):
-        kinds = {x["action"] for x in rows if x.get("action")}
-        signs.append({"sign": rule, "strength": strength, "says": says, "users": sorted({x["user"] for x in rows if x.get("user")})[:5], "keys": sorted({x["cloud_key"] for x in rows if x.get("cloud_key")})[:5],
-                      "addresses": sorted({x["src_ip"] for x in rows if x.get("src_ip")})[:5], "programs": sorted({x["user_agent"][:120] for x in rows if x.get("user_agent")})[:3], "records": len(rows), **({"kinds_of_call": len(kinds)} if kinds else {}), "first": rows[0]["@timestamp"], "last": rows[-1]["@timestamp"], "refs": [x["ref"] for x in rows[:5]], **more})
-
-    def by(rows, *keys):
-        out = collections.defaultdict(list)
-        for x in rows:
-            out[tuple(x.get(k) for k in keys)].append(x)
-        return out
-
-    # 1. marks of named tools
-    for m in marks["marks"]:
-        text, rows = m.get("starts") or m.get("has") or m.get("is"), []
-        safe = text.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
-        pattern = safe if "is" in m else safe + "*" if "starts" in m else f"*{safe}*"
-        rows, more = grab(find, [{"bool": {"minimum_should_match": 1, "should": [{"wildcard": {f: {"value": pattern, "case_insensitive": True}}} for f in m["fields"]]}}])
-        cut |= more
-        if rows:
-            sign("mark of a named tool", "changeable", rows, m["says"], tool=m["tool"], kind=m["kind"], source=m["source"])
-    fake = marks["placeholder_accounts"]
-    rows, more = grab(find, [IS_CLOUD, {"bool": {"minimum_should_match": 1, "should": [{"wildcard": {"cloud_target": {"value": f"*{i}*", "case_insensitive": True}}} for i in fake["ids"]]}}, {"bool": {"must_not": [{"terms": {"cloud_account": fake["ids"]}}]}}])
-    cut |= more
-    if rows:
-        sign("made-up account number", "medium", rows, fake["says"], source=fake["source"])
-
-    # 2. patterns published by people who worked real cases
-    rows, more = grab(find, [IS_CLOUD, {"term": {"action": "DescribeInstanceAttribute"}}, {"term": {"log.requestParameters_attribute": "userData"}}])
-    cut |= more
-    for _, g in by(rows, "cloud_key", "src_ip").items():
-        if best := windows(g, 10, lambda n: n > 20, lambda w: len({x.get("cloud_target") for x in w})):
-            sign("startup scripts read from many servers", "medium", best[1], f"One identity read startup scripts from {best[0]} servers within 10 minutes")
-    rows, more = grab(find, [IS_CLOUD, {"term": {"action": "GetCallerIdentity"}}])
-    cut |= more
-    for (ip,), g in by([x for x in rows if x.get("src_ip") and not x.get("cloud_role")], "src_ip").items():
-        if best := windows(g, 10, lambda n: n >= 3, lambda w: len({x.get("user") for x in w})):
-            sign("several stolen keys tried from one place", "medium", best[1], f"{best[0]} different users asked 'who am I' from {ip} within 10 minutes")
-    rows, more = grab(find, [IS_CLOUD, {"bool": {"minimum_should_match": 1, "should": [{"wildcard": {"error_code": {"value": p, "case_insensitive": True}}} for p in ("*DryRun*", "*denied*", "*unauthori*", "*forbidden*", "*authorizationfailed*")]}}])
-    cut |= more
-    for _, g in by(rows, "cloud_key", "user", "src_ip").items():
-        if best := windows(g, 1, lambda n: n >= 3, lambda w: len({x.get("action") for x in w}) if len(w) >= 20 else 0):
-            sign("burst of permission tests", "medium", best[1], f"{len(best[1])} refused or dry-run calls of {best[0]} kinds within a minute")
-    rows, more = grab(find, [IS_CLOUD, {"terms": {"error_code": ["7000215", "7000222"]}}])
-    cut |= more
-    for (ip,), g in by(rows, "src_ip").items():
-        if ip and (best := windows(g, 60, lambda n: n >= 3, lambda w: len({x.get("user") for x in w}))):
-            sign("wrong secrets tried for several apps", "medium", best[1], f"{best[0]} apps failed to sign in from {ip} within an hour")
-
-    # 3. speed alone
-    r = find([IS_CLOUD, {"exists": {"field": "src_ip"}}], size=0, aggs={"who": {"multi_terms": {"terms": [{"field": "user"}, {"field": "src_ip"}], "size": 50}, "aggs": {
-        "agents": {"terms": {"field": "agent_group", "size": 5}}, "minutes": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1m", "min_doc_count": 60}, "aggs": {"kinds": {"cardinality": {"field": "action"}}}}}}})
-    for b in r["aggregations"]["who"]["buckets"]:
-        if mins := [m for m in b["minutes"]["buckets"] if m["doc_count"] >= 60]:
-            top, agents = max(mins, key=lambda m: m["doc_count"]), [x["key"] for x in b["agents"]["buckets"]]
-            known = sorted({m[0] for x in agents if (m := BUILDERS.search(x))})
-            signs.append({"sign": "faster than a person", "strength": "weak", "says": f"{top['doc_count']} calls of {top['kinds']['value']} kinds in one minute, and {len(mins)} minute(s) that busy", "users": [b["key"][0]], "addresses": [b["key"][1]], "programs": agents[:3],
-                          "records": sum(m["doc_count"] for m in mins), "first": mins[0]["key_as_string"], "last": mins[-1]["key_as_string"], **({"says_it_is": f"{', '.join(known)}, a normal deployment or audit tool. Anyone can claim that, so check it was expected."} if known else {})})
-    r = find([{"exists": {"field": "url"}}, {"exists": {"field": "src_ip"}}], size=0, track_total_hits=True, aggs={"who": {"terms": {"field": "src_ip", "size": 200}, "aggs": {
-        "agents": {"terms": {"field": "agent_group", "size": 5}}, "minutes": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1m", "min_doc_count": 100}, "aggs": {"paths": {"cardinality": {"field": "url_group"}}, "errors": {"filter": {"range": {"status": {"gte": 400, "lt": 500}}}}}}}}})
-    web = r["hits"]["total"]["value"]
-    for b in r["aggregations"]["who"]["buckets"]:
-        if mins := [m for m in b["minutes"]["buckets"] if m["paths"]["value"] >= 100 and m["errors"]["doc_count"] >= 50]:
-            signs.append({"sign": "web paths guessed at machine speed", "strength": "medium", "says": f"{mins[0]['paths']['value']} different paths and {mins[0]['errors']['doc_count']} errors in one minute", "users": [], "addresses": [b["key"]], "programs": [x["key"] for x in b["agents"]["buckets"]][:3],
-                          "records": sum(m["doc_count"] for m in mins), "first": mins[0]["key_as_string"], "last": mins[-1]["key_as_string"]})
-
-    # 4. one careful answer
-    named = [s for s in signs if s["sign"] == "mark of a named tool"]
-    acts = [s for s in signs if s["strength"] in ("medium", "weak")]
-    same = lambda a, b: bool(set(a["addresses"]) & set(b["addresses"]) or set(a.get("keys", [])) & set(b.get("keys", [])))
-    tools = {}
-    hour = lambda a, b: when(a["first"]) - timedelta(hours=1) <= when(b["last"]) and when(b["first"]) <= when(a["last"]) + timedelta(hours=1)
-    for s in named:                                       # one mark plus one odd pattern isn't enough: audit tools make odd patterns too. Speed never counts
-        marks_too = {x["kind"] for x in named if x["tool"] == s["tool"] and x["kind"] != s["kind"]}
-        patterns = {x["sign"] for x in acts if x["strength"] == "medium" and same(s, x) and hour(s, x) and not any(BUILDERS.search(p) for p in x["programs"])}
-        why = [f"a second kind of mark: {k}" for k in marks_too] + ([f"the mark is on {s['records']} calls of {s['kinds_of_call']} kinds"] if s.get("kinds_of_call", 0) >= 3 else []) + (sorted(patterns) if len(patterns) >= 2 or marks_too else [])
-        if why:
-            tools.setdefault(s["tool"], set()).update(why)
-    cloud = find([IS_CLOUD], size=0, track_total_hits=True)["hits"]["total"]["value"]
-    missing = ([] if cloud else ["cloud logs"]) + ([] if web else ["web server logs"])
-    if missing:
-        notes.append(f"Not loaded: {' and '.join(missing)}. ARTEX leaves its clearest marks in web logs.")
-    if cut:
-        notes.append("Some checks read only their first 5,000 records, so a later burst could be missed. Narrow the time range.")
-    if tools:
-        answer, may = "named_tool", "Say 'consistent with' and name the tool, with the records. Naming it is an attribution conclusion, so ask your investigator first."
-    elif acts:
-        answer, may = "automated", "Say it was automated. A script, a deployment tool or an AI framework could all look like this, so don't say it was AI."
-    else:
-        answer, may = "cant_tell", "Say these logs show no clear sign either way. That doesn't mean a person did it by hand."
-    if named and not tools:
-        notes.append(f"A mark of {named[0]['tool']} was found without enough to support it. One mark can be faked or left by a harmless program, so the tool isn't named.")
-    order = {"changeable": 0, "medium": 1, "weak": 2}
-    return {"answer": answer, "you_may_say": may, "tools": {k: sorted(v) for k, v in tools.items()}, "signs": sorted(signs, key=lambda s: (order[s["strength"]], s["first"]))[:40], "marks_checked": marks["checked"], "notes": notes}
-
-
-def load_marks() -> dict:
-    return json.loads((Path(__file__).parent / "ai_marks.json").read_text())

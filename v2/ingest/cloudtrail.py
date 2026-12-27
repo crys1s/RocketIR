@@ -17,6 +17,7 @@ from typing import Iterator
 
 import ijson
 
+import exports
 from formats import SHORT_MAX, BadFormat, Depth, nested, one_json
 from groups import add_groups
 from ingest import doc_id, flat, tidy, to_ip
@@ -32,8 +33,8 @@ FIELDS = ("user", "action", "provider", "src_ip", "user_agent", "cloud_account",
 class Hashing(io.RawIOBase):
     """Passes bytes through while hashing them, so a file is read once. CloudTrail's digests hash the unpacked bytes."""
 
-    def __init__(self, f):
-        self.f, self.sha, self.size, self.deep = f, hashlib.sha256(), 0, Depth()
+    def __init__(self, f, json_text=True):
+        self.f, self.sha, self.size, self.deep = f, hashlib.sha256(), 0, Depth() if json_text else None
 
     def readable(self):
         return True
@@ -48,11 +49,16 @@ class Hashing(io.RawIOBase):
             return b""
         b = self.f.read(n if n and n > 0 else 1 << 20)
         self.sha.update(b)
-        self.deep.feed(b)
+        if self.deep:
+            self.deep.feed(b)
         self.size += len(b)
         if self.size > BIGGEST:
             raise BadFormat("Over 2 GB unpacked, which no CloudTrail file is")
         return b
+
+
+def is_csv(name: str) -> bool:
+    return name.lower().removesuffix(".gz").endswith((".csv", ".tsv"))
 
 
 def unpacked(path: Path):
@@ -61,11 +67,11 @@ def unpacked(path: Path):
     return gzip.open(path, "rb") if packed else open(path, "rb")
 
 
-LISTS = ("Records", "Events", "records", "value", "entries", "")                       # names a list of records goes by; "" is a bare list
+LISTS = ("Records", "Events", "records", "value", "entries", "events", "results", "hits.hits", "")                       # names a list of records goes by; "" is a bare list
 
 
 def what(path: Path, marks: tuple) -> tuple[str, str | None]:
-    """(records, where they are) | (lines, None) | (digest, None) | (keys, None). Judged by content, never by name.
+    """(records, where they are) | (lines, None) | (csv, yaml or stamped, None) | (digest, None) | (keys, None). Judged by content, never by name.
     marks are names that only a record of this kind has at its top level."""
     try:
         with unpacked(path) as f:
@@ -73,7 +79,8 @@ def what(path: Path, marks: tuple) -> tuple[str, str | None]:
             if not start.strip():
                 return "empty", None
             if start.lstrip()[:1] not in b"{[":
-                raise BadFormat("Not JSON. Export it as JSON, not CSV or YAML")
+                return exports.sniff(start), None
+            marks = (*marks, *exports.MARKS)
             line, more = start.split(b"\n", 1) if b"\n" in start else (start, b"")
             try:
                 if more.strip() and isinstance(one := one_json(line), dict) and any(k in one for k in marks):
@@ -86,7 +93,7 @@ def what(path: Path, marks: tuple) -> tuple[str, str | None]:
                     return "digest", None
                 if event == "map_key" and prefix == "" and value in marks:
                     return "records", ""                                    # a single record, or several one after another
-                if event == "start_array" and "." not in prefix:
+                if event == "start_array" and (prefix in LISTS or "." not in prefix):
                     if prefix == "PublicKeyList":
                         return "keys", None
                     if prefix == "logFiles":
@@ -94,16 +101,19 @@ def what(path: Path, marks: tuple) -> tuple[str, str | None]:
                     if prefix in LISTS:
                         return "records", f"{prefix}.item" if prefix else "item"
     except (ijson.JSONError, OSError, EOFError, zlib.error) as e:
-        raise BadFormat(f"Damaged or not JSON: {str(e).splitlines()[0][:120]}")
-    raise BadFormat("No records of this kind in it")
+        raise BadFormat(f"Starts like JSON, but breaks off or is damaged: {str(e).splitlines()[0][:120]}")
+    raise BadFormat("Sound JSON, but no records of this kind in it")
 
 
 def raw_records(path: Path, kind: str, where: str | None, seen: dict, open_up) -> Iterator[tuple[int, dict | None]]:
     """(position, record), or None for one that open_up can't use. seen gets the hash of the unpacked file."""
     try:
         with unpacked(path) as f:
-            h = Hashing(f)
-            if kind == "records":
+            h = Hashing(f, json_text=kind not in exports.ROWS)
+            if kind in exports.ROWS:
+                for n, r in exports.ROWS[kind](h):
+                    yield n, open_up(r)
+            elif kind == "records":
                 for n, r in enumerate(ijson.items(h, where, use_float=True, multiple_values=where == ""), 1):
                     yield n, open_up(r)
             else:
@@ -199,6 +209,7 @@ class Reading:
     def __init__(self):
         self.files, self.skipped, self.digests, self.keys, self.known = {}, {}, {}, {}, {}
         self.accounts, self.records, self.repeats, self.conflicts, self.unread, self.text, self.stopped = {}, 0, 0, 0, 0, 0, False
+        self.forms, self.twice, self.why = collections.Counter(), 0, collections.Counter()
 
     def usable(self, r) -> dict | None:
         """The record itself, or None. lookup-events wraps each record in a text field."""
@@ -207,7 +218,28 @@ class Reading:
                 r = one_json(r["CloudTrailEvent"])
             except ValueError:
                 return None
+        if isinstance(r, dict) and "eventTime" not in r and "eventName" in r and when(r.get("@timestamp")):       # Logstash renames the time
+            r = {**r, "eventTime": r["@timestamp"]}
         return r if isinstance(r, dict) and when(r.get("eventTime")) and (of(r, "eventID") or of(r, "eventName")) else None
+
+    rewritten = staticmethod(exports.to_aws)
+
+    def take(self, r) -> tuple[dict, str | None, object] | None:
+        """(the record under the cloud's own names, which tool rewrote it, the row as that tool wrote it). A record that was only wrapped comes out unchanged."""
+        for _ in range(4):                                               # one wrapper can hold another, such as EventBridge inside Splunk
+            if good := self.usable(r):
+                return good, None, None
+            if not (got := exports.unwrap(r)):
+                break
+            form, r = got
+            self.forms[f"in {form}"] += 1
+        got = self.rewritten(r) if isinstance(r, dict) else None
+        if got and (good := self.usable(got[1])):
+            self.forms[got[0]] += 1
+            return good, got[0], r
+        if isinstance(r, dict) and (reason := exports.why_not(r)):
+            self.why[reason] += 1
+        return None
 
     account = staticmethod(account)
     document = staticmethod(document)
@@ -223,7 +255,8 @@ class Reading:
 
     def go(self, files: list[tuple[str, Path]], until=None) -> Iterator[tuple[str, dict]]:
         """Yield (account label, document) for each different event."""
-        for name, path in files:
+        tables, anywhere = any(is_csv(n) for n, _ in files), set()
+        for name, path in sorted(files, key=lambda f: is_csv(f[0])):          # the cloud's own files first, so theirs is the version kept
             if until and until():
                 self.stopped = True
                 return
@@ -235,27 +268,34 @@ class Reading:
                 info = self.files[name] = {"accounts": set(), "records": 0}
                 if kind == "empty":
                     continue
-                for n, r in raw_records(path, kind, where, info, self.usable):
+                for n, r in raw_records(path, kind, where, info, self.take):
                     info["records"] += 1
                     self.records += 1
                     if r is None:
                         self.unread += 1
                         info["unread"] = info.get("unread", 0) + 1
                         continue
-                    text = json.dumps(r, ensure_ascii=False)
-                    acct, mark = self.account(r), hashlib.blake2b(json.dumps(r, sort_keys=True).encode(), digest_size=8).digest()
+                    r, form, row = r
+                    text = json.dumps(row if form else r, ensure_ascii=False, default=str)              # what the investigator checks is what the file says
+                    acct, mark = self.account(r), hashlib.blake2b(json.dumps(r, sort_keys=True, default=str).encode("utf-8", "surrogatepass"), digest_size=8).digest()
                     info["accounts"].add(acct)
                     ident = str(self.event_id(r) or mark.hex())
                     key = hashlib.blake2b(f"{acct} {ident}".encode("utf-8", "surrogatepass"), digest_size=12).digest()
                     if key in self.known and mark in self.known[key]:
                         self.repeats += 1
                         continue
+                    alone = hash((self.cloud, ident)) if tables and self.event_id(r) else None
+                    if form and (key in self.known or alone in anywhere) and self.event_id(r):       # another tool's version of an event we already have. A console CSV doesn't say which account
+                        self.twice += 1
+                        continue
+                    if alone is not None and not form:
+                        anywhere.add(alone)
                     twin = key in self.known                              # same ID, different content: keep both and say so
                     self.known[key] = self.known.get(key, ()) + (mark,)
                     self.conflicts += twin
                     self.text += len(text)
                     try:
-                        doc = finish({**self.document(r, text, name, n), **({"cloud_conflict": "true"} if twin else {})})
+                        doc = finish({**self.document(r, text, name, n), **({"cloud_conflict": "true"} if twin else {}), **({"cloud_export": form} if form else {})})
                     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):               # one odd record must not stop the rest; it is counted and reported
                         self.unread, info["unread"] = self.unread + 1, info.get("unread", 0) + 1
                         continue
@@ -263,10 +303,23 @@ class Reading:
                     yield self.label(acct), {**doc, "_id": doc_id(self.cloud, acct, ident, mark.hex())}
                 if info["records"] and info.get("unread") == info["records"]:          # another kind of log in the same folder
                     self.records, self.unread = self.records - info["records"], self.unread - info["records"]
-                    raise BadFormat(f"No {self.name} records in it")
+                    raise BadFormat(self.why.most_common(1)[0][0] if self.why else f"Sound file, but no {self.name} records in it")
             except BadFormat as e:
                 self.files.pop(name, None)
                 self.skipped[name] = str(e)
+
+    def export_notes(self) -> list[str]:
+        """What to know about records that came through another tool."""
+        out = []
+        if rough := {k: n for k, n in self.forms.items() if not k.startswith("in ")}:
+            out.append("Some records were rewritten by the tool they were exported from: " + ", ".join(f"{n:,} from {k}" for k, n in rough.items()) + ". They hold fewer details than the cloud's own logs, and the raw text is the exported row, not the original. Ask for the original logs before relying on a missing detail.")
+        if boxed := {k[3:]: n for k, n in self.forms.items() if k.startswith("in ")}:
+            out.append("Records taken out of an export: " + ", ".join(f"{n:,} from {k}" for k, n in boxed.items()) + ". A search tool returns only what its query asked for, so ask which query and time range made this file.")
+        if self.twice:
+            out.append(f"{self.twice:,} exported records were left out, because the cloud's own version of the same event is here too.")
+        if rough and len(self.files) > 1 and self.cloud != "aws":
+            out.append("Rewritten records carry no ID that matches the original logs. If the same period was shared in two forms, its events are counted twice.")
+        return out
 
     def side_file(self, name: str, path: Path, kind: str) -> None:
         with unpacked(path) as f:

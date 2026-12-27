@@ -11,10 +11,11 @@ These logs list calls to the cloud: who, when, from where, and whether it was re
 | Question | Tool |
 |---|---|
 | What did they change, read or share, and was it undone? | `cloud_activity` view changes |
+| Who read files, and from where? | `cloud_activity` view data_reads |
 | What did they try and fail? | `cloud_activity` view refused |
 | What is new since the attack began? | `cloud_activity` view first_seen, with start |
 | Where did this key come from, and what did it lead to? | `follow_access` |
-| Was a known attack tool or a script used? | `automation_signs` |
+| Which actors were automated, and was a known attack tool used? | `automation_signs`. Read it actor by actor, new ones first |
 | Anything else | `run_query` on the fields below |
 
 ## Fields
@@ -38,6 +39,9 @@ All have `action`, `provider`, `src_ip`, `cloud_target`, `cloud_region`, `error_
 - An Azure action appears more than once, as it starts and as it ends. Azure also leaves out some refused calls.
 - Entra keeps four kinds of sign-in log. A stolen app secret shows only in ServicePrincipalSignInLogs.
 - `cloud_via` holds what stood where an address should be, such as an AWS service or `gce-internal-ip`.
+- `server_credentials_used_elsewhere` means a server's key was used in a way servers don't. Check the server's own address before you call it theft.
+- `not_sorted` lists changes on no list. Read the names: a rare one can matter.
+- `cloud_export` marks a record that another tool rewrote. A detail missing there may exist in the original logs.
 - Speed doesn't prove an AI, or even an attacker. One changeable mark doesn't prove a tool.
 - AWS times are to the second, so calls in the same second have no known order.
 - `cloud_conflict` marks two records with one ID that differ. Report it: one may have been edited.

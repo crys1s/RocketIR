@@ -296,6 +296,7 @@ def cloud(client, request: dict) -> dict:
         warn.append(f"{len(seen.skipped)} file(s) could not be read as {reader.name} and stay on the unread list: " + "; ".join(f"{k}: {v}" for k, v in list(seen.skipped.items())[:5]))
     if seen.conflicts:
         warn.append(f"{seen.conflicts} record(s) share an event ID with a record that says something else. Both are kept, marked cloud_conflict. One may have been edited.")
+    warn += seen.export_notes()
     if left:
         warn.append(f"Only {unique - left:,} of {unique:,} records are kept by the filter")
     counts = {"records": unique, "repeats_removed": seen.repeats, "files": len(seen.files), "first": min((a["first"] for a in accounts.values() if a.get("first")), default=None),

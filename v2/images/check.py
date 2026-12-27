@@ -72,5 +72,38 @@ for name, act in (("write", lambda: read.index(index=INDEX, id="z", body={"image
     except Exception as e: refused = getattr(e, "status_code", 0) == 403
     results.append((f"the read account can't {name}", refused, "it was allowed, or failed for another reason"))
 if load.indices.exists(index=INDEX): load.indices.delete(index=INDEX)
+
+# The cloud tools, run for real on a small made-up case: a stolen key, a key made from it, a server's credentials used elsewhere, and a burst of dry runs.
+CLOUD, rows = INDEX + "-cloud", []
+def call(minute, action, second=0, **k):
+    rows.append({"@timestamp": f"2026-12-0{k.pop('day', 9)}T10:{minute:02d}:{second:02d}+00:00", "image": "aws/1", "image_id": "c", "source": "other", "cloud_account": "1", "cloud_event_type": "Management", "read_only": "true", "user": "dana", "cloud_key": "AKIA1", "src_ip": "203.0.113.9", "agent_group": "boto3", "user_agent": "Boto3/1.4", "action": action, **k})
+call(0, "ListUsers", day=1)
+call(1, "CreateAccessKey", read_only="false", cloud_new_key="AKIA2", cloud_target="svc"); call(2, "DeleteAccessKey", read_only="false", cloud_target="AKIA2", cloud_key="AKIA2"); call(3, "CreateTags", read_only="false"); call(8, "ListSecrets", error_code="AccessDenied")
+for i in range(70): call(4, ["RunInstances", "CreateVolume", "CreateSnapshot"][i % 3], i % 60, error_code="Client.DryRunOperation")
+for i in range(8): call(5, "GetCallerIdentity", i, cloud_key="AKIA3", user="omar", src_ip=f"198.51.100.{i + 1}")
+for ip in ("192.0.2.1", "203.0.113.9"): call(6, "GetObject", cloud_role="web", cloud_session="i-0317f6c6b66ae9c40", cloud_key="ASIA1", user="web", src_ip=ip, cloud_target="bucket")
+rows += [{"@timestamp": "2026-12-09T10:07:00+00:00", "image": "logs/web", "image_id": "w", "source": "other", "src_ip": "203.0.113.9", "url": "/a", "url_group": "/a", "status": 200, "user_agent": ua, "agent_group": ua.lower()} for ua in ("artex-enrich/1", "x")]
+rows[-1]["url"] = "/artex-probe-1.txt"
+try:
+    import cloudwork
+    load.indices.delete(index=CLOUD, ignore_unavailable=True); load.indices.create(index=CLOUD, body=json.loads((Path(__file__).parent / "mapping.json").read_text()))
+    helpers.bulk(load, [{"_index": CLOUD, "_id": f"c{i}", **d} for i, d in enumerate(rows)], refresh=True)
+except Exception as e: results.append(("cloud records load", False, str(e)[:300]))
+find = lambda f, **b: read.search(index=CLOUD, body={"query": {"bool": {"filter": f}}, **b})
+def cloud(name, work, want):
+    try: got = work()
+    except Exception as e: got = str(e)[:300]
+    results.append((f"cloud: {name}", got == want, got))
+def auto():
+    r = cloudwork.automation(find, cloudwork.load_marks()); return r["answer"], sorted({s["sign"] for a in r["actors"] for s in a["signs"]})
+cloud("changes, and whether they were undone", lambda: [(x["action"], x.get("undone") not in (None, "not seen")) for x in cloudwork.changes(find, [], 50)[0]][:1], [("CreateAccessKey", True)])
+cloud("changes on no list are named", lambda: [x["action"] for x in cloudwork.changes(find, [], 50)[2]["not_sorted"]], ["CreateTags"])
+cloud("refused calls", lambda: sum(x["times"] for x in cloudwork.refused(find, [], 50)[0]), 1)
+cloud("what is new", lambda: "192.0.2.1" in [x["value"] for x in cloudwork.first_seen(find, [], "2026-12-05T00:00:00+00:00", 200)[0]], True)
+cloud("who read files", lambda: sorted((x["address"], x["reads"]) for x in cloudwork.data_reads(find, [], 50)[0]), [("192.0.2.1", 1), ("203.0.113.9", 1)])
+cloud("server credentials used elsewhere", lambda: [(x["server"], len(x["why"])) for x in cloudwork.server_keys(find, [])], [("i-0317f6c6b66ae9c40", 2)])
+cloud("where a key came from", lambda: [x["using_key"] for x in cloudwork.follow(find, "AKIA2")["came_from"]], ["AKIA1"])
+cloud("signs of automation", auto, ("named_tool", ["burst of permission tests", "faster than a person", "mark of a named tool", "one key used from many addresses"]))
+if load.indices.exists(index=CLOUD): load.indices.delete(index=CLOUD)
 for name, good, detail in results: print("ok  " if good else "FAIL", name, "" if good else f"-> {detail}")
 sys.exit(not all(g for _, g, _ in results))

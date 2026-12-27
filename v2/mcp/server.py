@@ -285,7 +285,7 @@ def describe_data(data_type: Annotated[str | None, Field(description="e.g. windo
     return ask(f, ALL_FIELDS, image, limit=3)
 
 
-CLOUD_FIELDS = ["action", "error_code", "cloud_region", "cloud_identity", "cloud_key", "cloud_new_key", "cloud_role", "cloud_session", "cloud_via", "cloud_target", "cloud_behind", "cloud_event_type", "mfa", "read_only", "cloud_conflict"]
+CLOUD_FIELDS = ["action", "error_code", "cloud_region", "cloud_identity", "cloud_key", "cloud_new_key", "cloud_role", "cloud_session", "cloud_via", "cloud_target", "cloud_behind", "cloud_event_type", "mfa", "read_only", "cloud_conflict", "cloud_export"]
 ALL_FIELDS = [*CLOUD_FIELDS, "user_agent", "cloud_account", "cloud_event_id", "log", "time_desc", "data_type", "provider", "source_path", "proc_path", "proc_name", "proc_cmd", "proc_parent",
               "script", "target_path", "user", "user_actor", "logon_type", "src_ip", "dst_ip", "dst_port", "service_name",
               "file_path", "key_path", "value_name", "sha256", "rule_title", "level", "win", "attrs", "message"]
@@ -675,8 +675,8 @@ Identity = Annotated[str | None, Field(description="A user, ARN, object ID, acce
 
 
 @tool(READ)
-def cloud_activity(view: Annotated[Literal["changes", "refused", "first_seen", "timeline"], Field(description=(
-                       "changes: keys, permissions, code, sharing and logging changed, secrets read and AI models called, and whether each was undone. refused: what was tried and denied. "
+def cloud_activity(view: Annotated[Literal["changes", "refused", "data_reads", "first_seen", "timeline"], Field(description=(
+                       "changes: keys, permissions, code, sharing and logging changed, secrets read and AI models called, and whether each was undone. data_reads: who read files, from where. refused: what was tried and denied. "
                        "first_seen: addresses, regions, actions, programs and keys never seen before start. timeline: every call in order"))],
                    identity: Identity = None, ip: str | None = None, image: Image = None, start: Start = None, end: End = None, limit: Limit = 50) -> dict:
     """What happened in AWS, Azure or Google Cloud. first_seen needs start."""
@@ -695,8 +695,14 @@ def cloud_activity(view: Annotated[Literal["changes", "refused", "first_seen", "
         if view == "refused":
             rows, more = cloudwork.refused(find, f, limit)
             return {"status": "ok" if rows else "no_results", "rows": rows, "notes": (more + notes)[:20]}
+        away = cloudwork.server_keys(find, f)
+        extra = {"server_credentials_used_elsewhere": away} if away else {}
+        if view == "data_reads":
+            rows, more = cloudwork.data_reads(find, f, limit)
+            return {"status": "ok" if rows else "no_results", **extra, "rows": rows, "notes": (more + notes)[:20]}
         rows, more, kinds = cloudwork.changes(find, f, limit)
-        return {"status": "ok" if rows else "no_results", "by_kind": kinds, "rows": rows, "notes": (more + notes)[:20]}
+        rest = kinds.pop("not_sorted", None)
+        return {"status": "ok" if rows or away or rest else "no_results", **extra, "by_kind": kinds, "rows": rows, **({"not_sorted": rest} if rest else {}), "notes": (more + notes)[:20]}
     return cloud_answer(work)
 
 
@@ -714,8 +720,8 @@ def follow_access(identity: Annotated[str, Field(min_length=3, max_length=500, d
 
 @tool(READ)
 def automation_signs(image: Image = None, start: Start = None, end: End = None) -> dict:
-    """Look for attack tools such as ARTEX, and for machine-speed activity, in cloud, web and host records. Answers named_tool, automated
-    or cant_tell, with the evidence. It never proves an AI was in control."""
+    """Look for attack tools such as ARTEX, and for machine-speed activity, in cloud, web and host records. Answers for each
+    actor, with the evidence: named_tool, automated, says_what_it_is or only_a_mark. It never proves an AI was in control."""
     def work():
         index, notes = require(image)
 

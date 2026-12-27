@@ -78,6 +78,7 @@
       "mfa": {"type": "keyword", "normalizer": "lower"},
       "read_only": {"type": "keyword", "normalizer": "lower"},
       "cloud_conflict": {"type": "keyword", "normalizer": "lower"},
+      "cloud_export": {"type": "keyword", "normalizer": "lower"},
       "cloud_key": {"type": "keyword"},
       "cloud_target": {"type": "keyword", "normalizer": "lower"},
       "cloud_behind": {"type": "keyword", "normalizer": "lower"},

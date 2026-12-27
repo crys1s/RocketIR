@@ -94,7 +94,7 @@ def framework(d):
     hits = [(t - timedelta(minutes=9) + timedelta(seconds=i // 5), BAD, f"/{r.choice(['api', 'admin', 'v1', 'old'])}/{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}x", 404 if i % 9 else 200, "Go-http-client/1.1") for i in range(260)]
     web(d, visitors(r) + hits + [(t - timedelta(minutes=10), BAD, "/", 200, "artex-enrich/1.0"), (t - timedelta(minutes=8), BAD, "/uploads/artex-probe-10421.txt", 200, "norma/0.4")])
     return {"start_key": "AKIAPROBE0666", "came_from_key": "AKIAROOTED01", "chain": ["AKIAPROBE0666"], "attacker_ip": BAD, "began": iso(t), "changes": ["CreateUser", "CreateAccessKey", "InvokeModel"], "refused": ["RunInstances", "AssumeRole"], "undone": {"CreateUser": False}, "automation": "named_tool", "tool": "ARTEX",
-            "signs": ["mark of a named tool", "made-up account number", "several stolen keys tried from one place", "burst of permission tests", "web paths guessed at machine speed"]}
+            "signs": ["mark of a named tool", "made-up account number", "several keys tried from one place", "burst of permission tests", "web paths guessed at machine speed"]}
 
 
 def harmless(d):

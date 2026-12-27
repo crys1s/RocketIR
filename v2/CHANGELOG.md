@@ -7,6 +7,25 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 27 December 2026: right cloud answers, and common exports
+
+Stages 1 to 3 of the plan in [issues.md](issues.md).
+
+**Added**
+
+- Tests run on GitHub on every push (RIR-052).
+- `lab/cloud_random.py`: random harmless and attack cases, with some held back. `lab/check_kinds.py`: a count against public detection rules.
+- Cloud logs load from Splunk, Elastic, CloudWatch Logs, EventBridge, Athena, Security Lake JSON, Log Analytics, the Entra portal, Purview, BigQuery and `gcloud` YAML (RIR-074).
+- `cloud_activity` view `data_reads`, and a warning when a server's credentials are used elsewhere (RIR-073).
+
+**Changed**
+
+- `automation_signs` answers for each actor instead of the whole case (RIR-070). Its answer has `actors` where it had `signs`.
+- Only marks can support a tool's name. Odd patterns no longer count (RIR-071).
+- `cloud_activity` sorts most of the changes that public rules watch, and names every other one in `not_sorted` (RIR-072).
+- A refused file now gets the real reason, such as "a Parquet file".
+- The ingest image needs PyYAML.
+
 ### 27 December 2026: audit, nothing fixed yet
 
 **Planned:** a proposed order of work in seven stages, in [issues.md](issues.md).

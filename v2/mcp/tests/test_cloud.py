@@ -75,11 +75,11 @@ class Cases(unittest.TestCase):
 
     def test_automation(self):
         for name, want, find in self.each():
-            r = cloudwork.automation(find, cloudwork.load_marks()); bad = [s for s in r["signs"] if cloud_cases.BAD in s["addresses"]]
+            r = cloudwork.automation(find, cloudwork.load_marks()); bad = [s for a in r["actors"] if cloud_cases.BAD in a["addresses"] for s in a["signs"]]
             if want["automation"] == "attacker_not_flagged": self.assertEqual((bad, r["tools"]), ([], {})); continue
             self.assertEqual(r["answer"], want["automation"], (name, r)); self.assertEqual({s["sign"] for s in bad if s["strength"] != "weak"}, set(want.get("signs", [])), name); self.assertEqual(list(r["tools"]), [want["tool"]] if "tool" in want else [])
             self.assertNotIn("was AI", r["you_may_say"].replace("don't say it was AI", ""))
-            if "lone_mark" in want: self.assertIn("isn't named", " ".join(r["notes"])); self.assertTrue(any("terraform" in s.get("says_it_is", "") for s in r["signs"]))
+            if "lone_mark" in want: self.assertIn("isn't named", " ".join(r["notes"])); self.assertTrue(any("terraform" in a.get("says_it_is", "") for a in r["actors"]))
 
 
     def test_weak_support_never_names_a_tool(self):
@@ -90,8 +90,47 @@ class Cases(unittest.TestCase):
         finally: self.stubs[name].docs[k] = was
         self.assertEqual((r["answer"], r["tools"]), ("automated", {}), r["tools"])
 
+    def test_answers_for_each_actor(self):
+        """The office's own automation and the attacker must not share one answer."""
+        r = cloudwork.automation(self.find("script"), cloudwork.load_marks())
+        bad = [a for a in r["actors"] if cloud_cases.BAD in a["addresses"]]
+        self.assertEqual([(a["answer"], a["new_here"], cloud_cases.CI in a["addresses"]) for a in bad], [("automated", True, False)])
+        r = cloudwork.automation(self.find("manual"), cloudwork.load_marks()); self.assertFalse([a for a in r["actors"] if cloud_cases.BAD in a["addresses"]])
+        self.assertIn("what they did", r["notes"][-1])
+
+    def test_random_cases(self):
+        """A few of the random cases in lab/cloud_random.py. Score more of them there before trusting a change."""
+        import cloud_random
+        for seed in range(6):
+            x, both = cloud_random.harmless(seed)
+            if not both: self.assertEqual(x["tools"], {}, seed)
+        for hide in ((), ("renamed", "proxies")):
+            x = cloud_random.attack(3, hide); self.assertTrue(cloud_random.caught(x), hide); self.assertEqual("ARTEX" in x["tools"], not hide)
+
+    def test_server_credentials_used_elsewhere(self):
+        """Modelled on a public data set (OTRF ec2_proxy_s3_exfiltration): a web server's credentials, used from a person's address with a program on a Mac."""
+        import cloud_random
+        from datetime import timedelta
+        def case(ip, ua):
+            a = cloud_cases.Aws(9); a.office(3, 40); t = cloud_cases.DAY + timedelta(days=2, hours=3)
+            for i in range(40): a.call(cloud_cases.DAY + timedelta(hours=i), None, "ASIASRV1", "GetObject", "s3", "198.51.100.99", "aws-cli/1.18 Linux", "web", "i-0317f6c6b66ae9c40", ask={"bucketName": "site", "key": f"{i}.css"})
+            for i in range(30): a.call(t + timedelta(seconds=i), None, "ASIASRV2", "GetObject", "s3", ip, ua, "web", "i-0317f6c6b66ae9c40", ask={"bucketName": "payroll", "key": f"{i}.csv"})
+            return a.events
+        for ip, ua, want in (("185.220.101.7", "aws-cli/1.18.136 Python/3.8.5 Darwin/19.5.0", 2), (cloud_cases.OFFICE, "Boto3/1.4 Linux", 2), ("198.51.100.99", "aws-cli/1.18 Linux", 0)):
+            s = Stub(); s.mapping = cloud_random.MAP; r = cloud_random.cloudtrail.Reading()
+            for i, e in enumerate(case(ip, ua)): s.docs[str(i)] = cloud_random.cloudtrail.finish(r.document(e, "{}", "f", i))
+            o = OpenSearch(s.url); find = lambda f, **b: o.search(index="x", body={"query": {"bool": {"filter": f}}, **b})
+            away = cloudwork.server_keys(find, []); self.assertEqual([len(x["why"]) for x in away], [want] if want else [], away)
+            rows, notes = cloudwork.data_reads(find, [], 50); self.assertEqual(rows[0]["from"][0], "payroll" if ip.startswith("185") else rows[0]["from"][0]); self.assertEqual(sum(x["reads"] for x in rows), 70)
+            self.assertEqual(bool(rows[0].get("new_address")), ip.startswith("185")); s.server.shutdown()
+        rows, notes = cloudwork.data_reads(self.find("manual"), [], 50); self.assertEqual(rows, []); self.assertIn("does not mean", notes[0])
+
+    def test_unsorted_changes_are_named(self):
+        _, notes, kinds = cloudwork.changes(self.find("harmless"), [cloudwork.IS_CLOUD], 50)
+        self.assertEqual([x["action"].lower() for x in kinds["not_sorted"]], ["createtags"]); self.assertIn("not_sorted", " ".join(notes))
+
     def test_kinds(self):
-        for a, k in (("ConsoleLogin", "keys and sign-in"), ("PutBucketPolicy", "data shared or copied"), ("AttachUserPolicy", "people, roles and permissions"), ("AuthorizeSecurityGroupIngress", "network opened or closed"), ("PutBucketLifecycle", "logging and defences"), ("DeleteBucket", "data or servers destroyed"),
+        for a, k in (("ConsoleLogin", "keys and sign-in"), ("PutBucketPolicy", "data shared or copied"), ("AttachUserPolicy", "people, roles and permissions"), ("AuthorizeSecurityGroupIngress", "network opened or closed"), ("PutBucketLifecycle", "logging and defences"), ("DeleteBucket", "data, backups or servers destroyed"),
                      ("UpdateFunctionCode20150331v2", "code and servers"), ("SetIamPolicy", "people, roles and permissions"), ("storage.setIamPermissions", "data shared or copied"), ("Add member to role", "people, roles and permissions"), ("Consent to application", "people, roles and permissions"), ("v1.compute.firewalls.insert", "network opened or closed"), ("DescribeVpcs", None), ("CreateTags", None)): self.assertEqual(cloudwork.kind_of(a), k, a)
 
 

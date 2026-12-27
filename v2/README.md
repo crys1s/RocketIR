@@ -348,9 +348,10 @@ connects to a cloud and needs no cloud keys.
 
 | Cloud | Reads |
 |---|---|
-| AWS | CloudTrail files from S3, and `lookup-events` output |
-| Azure and Entra | Files from a diagnostic setting, `az monitor activity-log list`, and sign-in or audit logs downloaded as JSON |
-| Google Cloud | Audit logs exported to a bucket, and `gcloud logging read --format=json` |
+| AWS | CloudTrail files from S3, `lookup-events` output, Athena results, Security Lake as JSON, and the console's CSV |
+| Azure and Entra | Files from a diagnostic setting, `az monitor activity-log list`, Log Analytics exports, Purview audit exports, and sign-in or audit logs from the portal as JSON or CSV |
+| Google Cloud | Audit logs exported to a bucket or BigQuery, and `gcloud logging read` output as JSON or YAML |
+| Any of them | The original records inside a Splunk, Elastic, CloudWatch Logs or EventBridge export, as JSON or CSV |
 
 - **One piece of evidence for each account, subscription, tenant or project.** It shows on the evidence list and must be checked before the report, like a host.
 - **Repeats are removed**, and two different records with the same ID are kept and marked.
@@ -359,10 +360,15 @@ connects to a cloud and needs no cloud keys.
   and files changed since. To check AWS's signatures as well, save the public keys in the same folder:
   `aws cloudtrail list-public-keys --start-time ... --end-time ... > keys.json`, once for each region.
 - **The newest digest in each region can't be verified**, because its signature is written in the next one.
+- **The cloud's own files are best.** A search tool returns only what its query asked for. Athena, Log Analytics, Purview, BigQuery and the
+  consoles also rewrite the records and drop details. Those load too, are marked `cloud_export`, and the agent is told what that means.
+- **From Elastic, export `event.original`. From Splunk, export `_raw`.** Without them the original record is gone, and RocketIR says so.
 - **Three tools for all clouds:** `cloud_activity`, `follow_access` and `automation_signs`, with six playbooks.
-- **`automation_signs` is careful on purpose.** It looks for tools such as ARTEX and for machine speed. It names a tool only with
-  enough support, and never says an AI was in control, because logs can't show that.
-- **Not covered yet:** CSV or YAML (export JSON), and pulling logs straight from a cloud.
+- **`automation_signs` answers for each actor**, because most companies run some automation. It lists the attacker, the deployment tool and the
+  audit script apart, and says which of them are new. It names a tool such as ARTEX only on two kinds of mark, or one mark on three kinds
+  of call. It never says an AI was in control, because logs can't show that.
+- **It flags a server's credentials used away from the server:** from a second address, from an address people work from, or by a desktop program.
+- **Not covered yet:** Parquet and Avro files, and pulling logs straight from a cloud.
 
 ### Very large files
 
@@ -543,13 +549,19 @@ Copy each Hayabusa CSV into the matching `processed/<case>/<name>/` folder, then
 `lab/cloud_cases.py` makes six small cloud cases with answers: three AWS attacks, a harmless one, Azure and Google Cloud.
 `mcp/tests/test_cloud.py` checks the cloud tools against them.
 
+`lab/cloud_random.py 0 200` makes 200 random harmless AWS cases and some attacks, and counts wrong answers. Seeds from 100000 are held back: use them only
+to score a finished change. `lab/check_kinds.py` counts how many of the actions in Sigma's and Elastic's public rules `cloud_activity` sorts.
+
 `lab/score.py <server url> <ca.crt> <token file>=<answer.json> ...` asks the server for each step of the attack and checks what comes back.
 It uses no model. A pass means the evidence can be found, not that a model would find it. Change one thing, then score the same cases and some new ones.
 
 ## Tests
 
 ```bash
-pip install -r mcp/requirements.txt openpyxl python-docx
+pip install -r ingest/requirements.txt -r mcp/requirements.txt openpyxl python-docx
 python -m unittest discover -s ingest/tests
 python -m unittest discover -s mcp/tests
+python -m unittest discover -s sift/tests
 ```
+
+GitHub runs the same tests on every push.

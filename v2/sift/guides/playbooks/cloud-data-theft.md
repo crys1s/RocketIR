@@ -10,9 +10,11 @@ ATT&CK: T1530, T1537, T1552.001
 ```text
 cloud_activity {"view": "changes", "start": "START", "identity": "KEY"}
 run_query {"why": "file reads, if they were logged", "query": {"bool": {"minimum_should_match": 1, "should": [{"terms": {"action": ["GetObject", "CopyObject", "GetBlob", "storage.objects.get"]}}, {"term": {"cloud_event_type": "StorageRead"}}]}}, "fields": ["user", "src_ip", "action", "cloud_target"]}
+cloud_activity {"view": "data_reads", "start": "START"}
 cloud_activity {"view": "timeline", "ip": "ADDRESS", "limit": 50}
 ```
-Check case_status first: it says whether file reads were recorded. If they weren't, use bills, network flow logs or the
+Look first at `new_address`, and at `server_credentials_used_elsewhere`.
+Check case_status too: it says whether file reads were recorded. If they weren't, use bills, network flow logs or the
 provider's storage metrics for the volume, and say what you used.
 
 ## Looks the same but is innocent

@@ -41,6 +41,12 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-064 | It couldn't read Google Cloud logs properly | A Google Cloud reader |
 | RIR-066 | Some playbooks used old MITRE ATT&CK numbers | They are up to date |
 | RIR-067 | Very old AWS records were skipped | They load |
+| RIR-052 | Nothing tested a change automatically | GitHub runs all tests on every push |
+| RIR-070 | The AI attack tool check said "automated" for nearly every company | It answers for each actor, and says which are new |
+| RIR-071 | It named an attack tool in 2 of 40 harmless cases | Only the tool's own marks count, and it takes two kinds |
+| RIR-072 | Many important cloud changes were only counted | Far more are sorted, and the rest are listed by name |
+| RIR-073 | It missed a real example of data theft with a stolen server role | It warns when a server's access is used elsewhere, and lists who read files |
+| RIR-074 | Cloud logs exported from Splunk, Elastic, Azure and others couldn't be loaded | The common ones load, and a refusal gives the real reason |
 
 ## Still open
 
@@ -75,7 +81,6 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-047 | Some tools update on their own, so the same disk could give slightly different results later |
 | RIR-050 | There is no backup |
 | RIR-051 | Our own services don't check they're talking to the real database. The risk is small while they share a private network |
-| RIR-052 | Nothing tests a change automatically before it's on GitHub |
 | RIR-053 | An agent could start a second copy of the AI program that isn't counted towards the limit |
 | RIR-054 | A finding backed by one solid record can't be approved, even when that record is enough |
 | RIR-055 | Agents skip some rules that are only written down, such as logging their reasoning |
@@ -84,18 +89,13 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-068 | The AI attack tool check has only been tested on cases we made up ourselves |
 | RIR-069 | The cloud searches haven't run on a real OpenSearch database |
 
-**What we plan to do first:** make tests run by themselves, fix wrong cloud answers, load common exports, keep evidence safe,
+**What we plan to do first:** keep evidence safe,
 protect the agent and approvals, make a numbered release, then prove it on real evidence. The numbers are in [issues.md](issues.md).
 
 **From the audit on 27 December 2026**
 
 | Issue | What is wrong |
 |---|---|
-| RIR-070 | The AI attack tool check says "automated" for nearly every company, even with no attacker |
-| RIR-071 | It named an attack tool in 2 of 40 harmless cases |
-| RIR-072 | Many important cloud changes aren't pointed out, only counted |
-| RIR-073 | It missed a real example of data theft with a stolen server role |
-| RIR-074 | Cloud logs exported from Splunk, Elastic, Azure and others can't be loaded, and the error blames the file |
 | RIR-075 | Nobody is told when evidence changes after loading |
 | RIR-076 | A load that is cut off stays half done, and the case can still be closed |
 | RIR-077 | Hidden characters planted by an attacker reach the agent unmarked |
