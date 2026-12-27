@@ -180,6 +180,16 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
 These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR-017, RIR-018, RIR-049. RIR-011 stays, because an agent faking its own review matters with one user too.
 
+### From the second audit, 26 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-057 | high | `records.checklist` never looks at decisions, so an item closed as "answered" stays closed after a person declines the finding it rests on. `close_item` refuses a declined finding only at the moment of closing. Reproduced | Reopen an item when a finding it cites is declined or replaced |
+| RIR-058 | high | `loader.notice_files` lists the first 2,000 paths under `logs/` (folders count too) and drops the rest silently, so the evidence list and go-ahead can miss files. 2,602 files present, 2,001 listed. A CloudTrail export easily has more | List all, or group by folder, and always say how many weren't listed |
+| RIR-059 | high | CloudTrail with `sourceIPAddress` mapped to `src_ip` is refused as soon as over 5% of records hold a service name such as `lambda.amazonaws.com`. Leaving the field out loads everything, but IP searches then miss it. `lookup-events` output, with the record as a string inside `CloudTrailEvent`, fails with "the time can't be read" | A CloudTrail reader: IP or service name in separate fields, and string-wrapped records opened |
+| RIR-060 | medium | No cloud fields in the mapping (account, region, access key, role issuer, error code), no AWS playbooks or searches, and nothing checks which regions, accounts or hours are missing | See the cloud proposal |
+| RIR-061 | medium | Nothing looks for agentic attack frameworks (ARTEX and similar) or machine-speed activity | See the cloud proposal |
+
 ### From the code review, 25 December 2026
 
 | Issue | Severity | Problem | Planned fix |

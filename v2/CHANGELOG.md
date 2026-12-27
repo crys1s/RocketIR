@@ -5,6 +5,12 @@ Newest first. Issue numbers point to [issues.md](issues.md) (technical) and [iss
 **Keeping these files current:** any notable change to RocketIR updates all three in the same commit. A new problem gets the next
 number in both issue files. A fix gets an entry here, and its status changes in both. Numbers are never reused.
 
+## Not yet released
+
+### 26 December 2026: second audit
+
+**Found, not fixed:** RIR-057 to RIR-061. Two are bugs that can hide a gap in a report (RIR-057, RIR-058). The rest cover AWS logs and AI attack tools, which have a written proposal.
+
 ## Beta
 
 First version called RocketIR Beta. The main README now describes it, and the original version moved to [README-v1.md](../README-v1.md).

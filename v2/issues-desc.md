@@ -70,6 +70,11 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-054 | A finding backed by one solid record can't be approved, even when that record is enough |
 | RIR-055 | Agents skip some rules that are only written down, such as logging their reasoning |
 | RIR-056 | Our made-up cases are too easy to tell good models from very good ones |
+| RIR-057 | If you decline a finding, the question it answered still counts as answered, so a report can go out |
+| RIR-058 | With more than about 2,000 log files, the rest are left off the evidence list and nobody is told |
+| RIR-059 | AWS activity logs load only without a searchable IP address, and one common export doesn't load |
+| RIR-060 | It knows nothing about AWS: no fields, guides, or check for missing regions |
+| RIR-061 | It can't tell you when an attacker may be using an AI attack tool |
 
 **Later, when several people or agents use it**
 
