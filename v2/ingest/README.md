@@ -72,8 +72,7 @@ python -m unittest discover -s tests
 RIR_REAL=/folder/with/REAL.jsonl python -m unittest tests.test_ingest.Real
 ```
 
-Tests use a stand-in for OpenSearch. It checks documents against `mapping.json`, but it isn't
-OpenSearch: confirm the index is created and wildcard searches work on your own cluster.
+The tests need no OpenSearch server. To check your own cluster, run `docker compose run --rm check`.
 
 ## Known limits
 

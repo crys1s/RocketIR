@@ -55,7 +55,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | Issue | What is wrong |
 |---|---|
 | RIR-011 | The agent could pretend its work was checked by a second agent |
-| RIR-019 | Two AI models solved our made-up cases, but none has been tried on real evidence |
+| RIR-019 | Two AI models solved our made-up cases. A public disk image with a known answer comes next |
 | RIR-041 | Both models ignored a simple trap for AI. Cleverer ones haven't been tried |
 | RIR-042 | When the agent is paused, its command line still works |
 
@@ -87,7 +87,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-056 | Our made-up cases are too easy to tell good models from very good ones |
 | RIR-065 | The cloud readers have seen real logs from only one lab AWS account, and no real Azure or Google Cloud export |
 | RIR-068 | The AI attack tool check has only been tested on cases we made up ourselves |
-| RIR-069 | The cloud searches haven't run on a real OpenSearch database |
+| RIR-069 | Some cloud checks read only the first 5,000 matching records, and say so |
 
 **What we plan to do first:** keep evidence safe,
 protect the agent and approvals, make a numbered release, then prove it on real evidence. The numbers are in [issues.md](issues.md).

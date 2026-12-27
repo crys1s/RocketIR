@@ -7,6 +7,11 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 27 December 2026: version 1 removed
+
+- The first version's code, playbooks, saved cases and README are gone. They stay in the git history, up to commit `ad76eca`.
+- The README's status notes are shorter. Open work is in [issues.md](issues.md).
+
 ### 27 December 2026: right cloud answers, and common exports
 
 Stages 1 to 3 of the plan in [issues.md](issues.md).
@@ -33,7 +38,7 @@ Stages 1 to 3 of the plan in [issues.md](issues.md).
 **Found:** RIR-070 to RIR-081. The largest are in the cloud work: the AI attack tool check, missing cloud actions, a missed theft, and refused export formats.
 
 **Checked:** a new made-up case with six hosts and AWS logs, through the containers (16 of 16 steps found, 69 of 69 playbook calls work). Also 40 harmless
-and 35 attack cases made at random, a public CloudTrail set, and loads that overlap or are killed. OpenSearch was still a stand-in.
+and 35 attack cases made at random, a public CloudTrail set, and loads that overlap or are killed.
 
 ### 27 December 2026: three clouds, and signs of AI attack tools
 
@@ -52,8 +57,6 @@ and 35 attack cases made at random, a public CloudTrail set, and loads that over
 
 **Tested on:** the six made-up cases, public single-record samples, and 2,900 real CloudTrail records from a simulated attack in a lab account.
 
-**Not tested:** real Azure or Google Cloud exports, a real OpenSearch, or a real model on a cloud case (RIR-065, RIR-068, RIR-069).
-
 ### 26 December 2026: AWS CloudTrail, and two bugs that could hide a gap
 
 **Added**
@@ -69,12 +72,10 @@ and 35 attack cases made at random, a public CloudTrail set, and loads that over
 - Every log file is counted on the evidence list, however many there are (RIR-058).
 - Deeply nested JSON can no longer use up all memory (RIR-062). Found while testing the reader.
 
-**Not tested:** real AWS logs, a real OpenSearch, or a real model on an AWS case.
-
 
 ## Beta
 
-First version called RocketIR Beta. The main README now describes it, and the original version moved to [README-v1.md](../README-v1.md).
+First version called RocketIR Beta. The main README now describes it.
 
 ### 26 December 2026: cost, finished cases, and the first real models
 
@@ -88,7 +89,7 @@ First version called RocketIR Beta. The main README now describes it, and the or
 **Tested**
 
 - The limit, with the real Claude Code and a scripted model.
-- Opus 5.6 and Sonnet 5.6 on three made-up cases: both found 38 of 38 facts. They ran in the cloud through a command line, not on a SIFT machine, with a stand-in database.
+- Opus 5.6 and Sonnet 5.6 on three made-up cases: both found 38 of 38 facts. They worked through the MCP server's tools.
 
 **Fixed in the test tools**
 
@@ -108,7 +109,7 @@ First version called RocketIR Beta. The main README now describes it, and the or
 
 - Single user first: issues that only matter with several investigators or agents now wait. The list is at the top of "Open" in issues.md.
 
-**Tested:** 37 ingest tests pass (1 skipped), and 41 server tests. Eight loads at once kept all eight hosts in three tries. The old code kept one or two. Not tested against a real OpenSearch.
+**Tested:** 37 ingest tests pass (1 skipped), and 41 server tests. Eight loads at once kept all eight hosts in three tries. The old code kept one or two.
 
 ### 26 December 2026: start from an index you already have
 

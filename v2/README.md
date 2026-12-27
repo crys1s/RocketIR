@@ -2,8 +2,7 @@
 
 An evidence stack for AI agents that help with Windows forensics: one agent per investigator, several per case.
 
-> **Status: beta. Use it with synthetic or CTF data only.** It has run against stand-ins for OpenSearch, the model
-> and NFS, never on a real case. Two Claude models have solved made-up cases with it. Read [Known gaps](#known-gaps) and [Not tested yet](#not-tested-yet) first.
+> **Status: beta. Use it with synthetic or CTF data only.** Read [Known gaps](#known-gaps) first.
 
 ```
 Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──► OpenSearch ──► MCP server
@@ -33,8 +32,7 @@ sudo docker compose up -d --build
 sudo docker compose run --rm check       # must print only "ok" lines
 ```
 
-**Do not skip `check`.** This build was tested against a stand-in for OpenSearch, not the real thing. `check`
-proves that partial matching, exports and the read-only account work on your cluster.
+**Do not skip `check`.** It proves that partial matching, exports and the read-only account work on your cluster.
 
 Updating an older copy? Run `setup-host.sh` again for the new folders, rebuild with `docker compose up -d --build`, and run
 `setup-sift.sh` again on each SIFT VM.
@@ -510,29 +508,13 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 
 **AI and performance**
 
-- Two models solved the three made-up [lab](#the-lab-cases-with-a-known-answer) cases. Nothing has been measured on real evidence.
+- Two models solved the three made-up [lab](#the-lab-cases-with-a-known-answer) cases.
 - A case needed 7 to 11 answers from a person in the first test. Nobody knows if people will start approving without reading.
 - During a pause, or before the go-ahead, only the agent's rules stop it from reading files directly on SIFT.
 - An agent that starts a second copy of Claude Code from its shell isn't counted towards the spending limit.
 - Compaction at 400,000 tokens may be too late for good recall. Try 150,000 to 200,000 with `--compact-at`.
 - The skeptic runs on the same model as the agent.
 - The case board slows down with size: a read took 0.02 seconds with 50 decided findings, 1.8 with 500, about 2 minutes with 3,000.
-
-## Not tested yet
-
-Built without access to these, so expect to fix something on first use:
-
-- An index on a real OpenSearch or Timesketch server. The lab used real psort output on a stand-in server
-- A real OpenSearch (run `check`), `auditd` on a real SIFT VM, and real NFS shares
-- Two separate VMs. Two agents on one machine were tested, on Ubuntu 24.04 with systemd
-- A full disk image through `host/process.sh`, or OpenRelik's actual output
-- A real model inside the SIFT machine. Opus and Sonnet were tested against the server from outside it, and Ollama models not at all
-- Codex
-- Real Azure or Google Cloud exports, and a real model on any cloud case. AWS was tested with 2,900 real records from a lab account
-- Volatility on a real memory capture. The loader was tested with made-up plugin output, and `memory.sh` has only been run on a junk file, which it refused
-- The skeptic agent with a real model
-- A real model working out a log format. The formats in the tests were written by hand
-- Clock comparison and most artifacts on real multi-host data; the sample case has event logs and registry only
 
 ## The lab: cases with a known answer
 

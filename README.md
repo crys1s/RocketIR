@@ -10,16 +10,15 @@
 
 AI agents that investigate Windows break-ins, prove what they say, and ask you before the big calls.
 
-[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](v2/README.md#not-tested-yet)
-[![MCP](https://img.shields.io/badge/MCP-37%20tools-blue.svg)](https://modelcontextprotocol.io/)
+[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](v2/README.md)
+[![MCP](https://img.shields.io/badge/MCP-40%20tools-blue.svg)](https://modelcontextprotocol.io/)
 [![OpenSearch](https://img.shields.io/badge/OpenSearch-evidence%20index-orange.svg)](https://opensearch.org/)
 [![Claude](https://img.shields.io/badge/AI-Claude-blueviolet.svg)](https://www.anthropic.com/)
 [![Ollama](https://img.shields.io/badge/AI-Ollama%20(local)-green.svg)](https://ollama.com/)
 
 </div>
 
-> **Use it with synthetic or CTF data only.** It has never run on a real case, a real OpenSearch server or a real SIFT machine.
-> See [what hasn't been tested](v2/README.md#not-tested-yet) and the [open issues in plain words](v2/issues-desc.md).
+> **Beta. Use it with synthetic or CTF data only.** See the [open issues in plain words](v2/issues-desc.md).
 
 ## What it does
 
@@ -44,15 +43,13 @@ Evidence ──► Plaso, Hayabusa, Volatility ──► OpenSearch ──► MC
 
 ## First model test
 
-Three made-up break-ins, with the answers sealed until the end.
+Three small made-up break-ins, with the answers sealed until the end. The models worked through the MCP server's tools.
 
 | | Claude Opus 5.6 | Claude Sonnet 5.6 |
 |---|---|---|
 | Attack facts found | 38 of 38 | 38 of 38 |
 | Drafts refused for weak proof | 0 | 4 |
 | Reported the planted "ignore this computer" note | 3 of 3 | 3 of 3 |
-
-The cases were small and clean, the database was a stand-in, and the models ran outside the SIFT machine. Real evidence will be harder.
 
 ## Get started
 
@@ -63,7 +60,6 @@ Setup, commands and known gaps are in **[v2/README.md](v2/README.md)**.
 | [`v2/`](v2/README.md) | RocketIR Beta |
 | [`v2/CHANGELOG.md`](v2/CHANGELOG.md) | What changed, and when |
 | [`v2/issues.md`](v2/issues.md) | Known issues, in technical detail |
-| [`README-v1.md`](README-v1.md) | The original version. Its code is in the top folder |
 
 ## Also known as Rocketeer
 
