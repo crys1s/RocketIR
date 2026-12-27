@@ -555,6 +555,34 @@ class T(unittest.TestCase):
         ask("Who logged on?", "Was mail read?"); self.assertEqual(left(), ["Q2: Was mail read?"]); self.assertIn("Closed Q1", (D / f"exports/{case}/forensic_reasoning.md").read_text())      # same words stay closed, new ones open
         self.web("/texts", k, {"kind": "briefing", "text": "Free text.\nWho did it?"}); self.assertEqual(left(), ["Q1: Who did it?"]); run("shut-off", case)
 
+    def test_cloudtrail_case(self):
+        from test_cloudtrail import A, event
+        case = run("new", "AWS key misuse", "--by", "lionel").strip(); t, k = keys(case, "ada"); ask = lambda **a: self.call("start_case", t, **a); logs = D / f"evidence/{case}/logs"; (logs / "aws").mkdir(parents=True)
+        for n in range(80): (logs / f"aws/{n}.json").write_text(json.dumps({"Records": [event(n, "CreateAccessKey" if n == 5 else "ListUsers", responseElements={"accessKey": {"accessKeyId": "AKIANEW"}} if n == 5 else None)]}))
+        (logs / "note.txt").write_text("x"); loader.notice_files(case)
+        rows = {r["name"]: r for r in ask(questions=["Which key was made?"])["evidence"]}; self.assertEqual((rows["logs/aws/"]["files"], rows["logs/ (files directly in it)"]["files"], len(rows)), (80, 1, 2))      # every file is counted, none is dropped
+        q = [x for x in self.web("/decisions", k)[1]["questions"]][-1]; self.web("/answers", k, {"id": q["id"], "ok": True, "text": ""})
+        fmt = dict(kind="cloudtrail", log_type="aws cloudtrail", explanation="Standard CloudTrail files as delivered by AWS"); r = self.call("try_log_format", t, file="logs/aws/", format=fmt)
+        self.assertEqual((r["status"], r["counts"]["records"]), ("fits", 80), r); self.assertIn("which regions", r["about_missing"])
+        r = self.call("load_log", t, format_id=r["format_id"], why="Small set of files, so all of it is loaded"); self.assertEqual((r["status"], r["records"]), ("loaded", 80), r)
+        s = self.call("case_status", t); acct = f"aws/{A}"; self.assertEqual((list(s["other_logs"]), list(s["files_nobody_has_read"]), s["still_open"]), ([acct], ["logs/note.txt"], ["Q1: Which key was made?", acct]))
+        self.assertIn(acct, s["evidence_changed_since_go_ahead"]["what"]); out = run("go-ahead", case); self.assertIn("80 files; not checked: no digest", out); self.assertIn("us-east-1: 80 records", out); self.assertNotIn("logs/aws/7.json", out + run("logs", case))
+        hit = self.call("run_query", t, query={"term": {"cloud_new_key": "AKIANEW"}}, why="Find the call that made this key", image=acct, fields=["user", "action", "cloud_new_key"]); self.assertEqual(hit["total"], 1, hit); self.assertEqual(hit["rows"][0]["action"], "CreateAccessKey")
+        self.assertEqual(self.call("search_events", t, ip="45.1.2.3", image=acct)["total"], 80)
+        f = self.call("record_finding", t, title="A key was made", observation="frick made key AKIANEW", interpretation="Perhaps to keep access", confidence="low", why_this_confidence="One log shows it directly", unsure_about="Whether it was planned", refs=[hit["rows"][0]["ref"]]); self.assertIn("id", f, f)
+        C = lambda i, **a: self.call("close_item", t, item=i, result="answered", summary="What I looked at and what I found", findings=[f["id"]], **a); C("Q1"); self.assertEqual(C(acct, searches=[hit["audit_id"]])["still_open"], [])
+        r = self.web("/decisions", k, {"id": f["id"], "version": 1, "log_it": False, "reason": "That was me"}); self.assertEqual(r[0], 200, r)
+        left = self.call("case_status", t)["still_open"]; self.assertEqual(len(left), 2); self.assertIn(f"open again: {f['id']}, which it rested on, was declined by", left[0]); self.assertIn("OPEN    Q1", run("checklist", case, ok=False))
+        import report
+        for flag in ([], ["--interim"]):
+            sys.argv = ["report", case, *flag]
+            if not flag:
+                with self.assertRaisesRegex(SystemExit, "2 item.s. still open"), redirect_stdout(StringIO()): report.main()
+            else:
+                with redirect_stdout(StringIO()): report.main()
+        import openpyxl; gaps = str([[c.value for c in x] for x in openpyxl.load_workbook(next((D / f"reports/{case}").glob("*.xlsx")))["Gaps"]]); self.assertIn("No S3 file-level events", gaps); self.assertIn("Regions with records: us-east-1", gaps); self.assertNotIn("aws/7.json", gaps)
+        run("shut-off", case)      # a declined finding can't hold an answer up
+
     def test_broken_tool_pauses(self):
         t, k = keys(LAB, "faye"); stub.down = True; r = self.call("logons", t); stub.down = False
         self.assertEqual(r["status"], "search_failed"); self.assertIn("503", r["notes"][0]); self.assertNotIn("rir_read:", r["notes"][0])

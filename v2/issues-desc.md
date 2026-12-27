@@ -31,6 +31,10 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-020 | Nothing tracked or limited what a case cost | Every run shows its tokens and cost, and stops at a limit you set |
 | RIR-048 | A finding didn't say which AI model wrote it | The report names the model behind each finding |
 | RIR-030 | Nothing checked that every question was answered or every computer looked at | The report can't be written until each one is closed |
+| RIR-057 | If you declined a finding, the question it answered still counted as answered | The question opens again and says why |
+| RIR-058 | With more than about 2,000 log files, the rest were left off the evidence list and nobody was told | Every file is counted, grouped by folder when there are many |
+| RIR-059 | AWS activity logs loaded only without a searchable IP address | A proper AWS reader, which also says what is missing |
+| RIR-062 | A small booby-trapped file could use up all memory and stop the loader | Such files are refused |
 
 ## Still open
 
@@ -70,10 +74,10 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-054 | A finding backed by one solid record can't be approved, even when that record is enough |
 | RIR-055 | Agents skip some rules that are only written down, such as logging their reasoning |
 | RIR-056 | Our made-up cases are too easy to tell good models from very good ones |
-| RIR-057 | If you decline a finding, the question it answered still counts as answered, so a report can go out |
-| RIR-058 | With more than about 2,000 log files, the rest are left off the evidence list and nobody is told |
-| RIR-059 | AWS activity logs load only without a searchable IP address, and one common export doesn't load |
-| RIR-060 | It knows nothing about AWS: no fields, guides, or check for missing regions |
+| RIR-060 | It can load AWS logs, but has no ready-made AWS searches or step-by-step guides yet |
+| RIR-063 | It can't read Azure logs properly yet |
+| RIR-064 | It can't read Google Cloud logs properly yet |
+| RIR-065 | The AWS reader has only seen made-up logs, and can't read the console's CSV files |
 | RIR-061 | It can't tell you when an attacker may be using an AI attack tool |
 
 **Later, when several people or agents use it**

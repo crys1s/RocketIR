@@ -52,6 +52,38 @@ class BadFormat(Exception):
     pass
 
 
+DEEPEST, NOT_BRACKETS = 200, bytes(set(range(256)) - set(b'"[]{}'))
+
+
+class Depth:
+    """Refuses JSON nested so deeply that reading it would use up all memory. A few KB of "[[[[" is enough for that."""
+
+    def __init__(self):
+        self.depth, self.inside, self.held = 0, False, b""
+
+    def feed(self, b: bytes) -> None:
+        b = self.held + b
+        self.held = b"\\" if (len(b) - len(b.rstrip(b"\\"))) % 2 else b""           # an escape split between two pieces
+        b = (b[:-1] if self.held else b).replace(b"\\\\", b"").replace(b'\\"', b"").translate(None, NOT_BRACKETS)
+        parts = b.split(b'"')                                                      # every other part is inside a string
+        s, self.inside = b"".join(parts[self.inside::2]).translate(bytes.maketrans(b"{}", b"[]")), self.inside ^ (len(parts) % 2 == 0)
+        rounds = 0
+        while b"[]" in s and rounds <= DEEPEST:
+            s, rounds = s.replace(b"[]", b""), rounds + 1
+        if self.depth + rounds + s.count(b"[") > DEEPEST:
+            raise BadFormat(f"JSON nested more than {DEEPEST} levels deep. No real log looks like that, so it wasn't read")
+        self.depth += s.count(b"[") - s.count(b"]")
+
+
+def one_json(text):
+    """json.loads for one record from a log. ValueError if it can't be read safely."""
+    try:
+        Depth().feed(text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text)
+        return json.loads(text)
+    except (BadFormat, RecursionError):
+        raise ValueError("nested too deeply")
+
+
 def compiled(name: str, text):
     if not isinstance(text, str) or len(text) > 4000:
         raise BadFormat(f"{name} must be a pattern of up to 4,000 characters")
@@ -166,6 +198,11 @@ class Format:
                     yield n, line
 
         if self.kind == "json":
+            f.seek(0)
+            deep = Depth()
+            while piece := f.read(1 << 20):
+                deep.feed(piece.encode("utf-8", "surrogatepass"))
+            f.seek(0)
             where = None                                  # a list, or {"Records": [...]} and the like; read piece by piece
             try:
                 for prefix, event, _ in ijson.parse(f):
@@ -238,7 +275,7 @@ class Format:
             return {}
         if self.kind == "jsonl":
             try:
-                r = json.loads(line)
+                r = one_json(line)
             except ValueError:
                 return None
             return nested(r) if isinstance(r, dict) else None

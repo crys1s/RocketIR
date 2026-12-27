@@ -257,8 +257,8 @@ def case_status() -> dict:
             "problems": h.get("problems", []), "warnings": h.get("warnings", [])}
     others = policy.other_logs(case)
     return {**team, "still_open": records.still_open(to_close(case)), "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
-            "evidence_integrity": policy.integrity(case), "other_logs": {k: v for k, v in others.items() if v["status"] != "not_loaded"},
-            "files_nobody_has_read": dict([(k, {"bytes": v["bytes"]}) for k, v in others.items() if v["status"] == "not_loaded"][:100]),
+            "evidence_integrity": policy.integrity(case), "other_logs": {k: {a: b for a, b in v.items() if a != "fields" or not v.get("cloud")} for k, v in others.items() if v["status"] not in ("not_loaded", "part_of")},
+            "files_nobody_has_read": {r["name"]: {"files": r["files"], "bytes": r["bytes"]} for r in groups} if (groups := records.unread(others)) else {k: {"bytes": v["bytes"]} for k, v in others.items() if v["status"] == "not_loaded"},
             "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
             "your_unanswered_questions": [{k: q[k] for k in ("id", "question")} for q in board.questions(case) if q["agent"] == me and not q["answer"]],
             "reminder": "A count of 0 means none were seen. It does not prove none existed."}
@@ -284,7 +284,8 @@ def describe_data(data_type: Annotated[str | None, Field(description="e.g. windo
     return ask(f, ALL_FIELDS, image, limit=3)
 
 
-ALL_FIELDS = ["log", "time_desc", "data_type", "provider", "source_path", "proc_path", "proc_name", "proc_cmd", "proc_parent",
+CLOUD_FIELDS = ["action", "error_code", "cloud_region", "cloud_identity", "cloud_key", "cloud_new_key", "cloud_role", "cloud_session", "cloud_via", "cloud_event_type", "mfa", "read_only", "cloud_conflict"]
+ALL_FIELDS = [*CLOUD_FIELDS, "user_agent", "cloud_account", "cloud_event_id", "log", "time_desc", "data_type", "provider", "source_path", "proc_path", "proc_name", "proc_cmd", "proc_parent",
               "script", "target_path", "user", "user_actor", "logon_type", "src_ip", "dst_ip", "dst_port", "service_name",
               "file_path", "key_path", "value_name", "sha256", "rule_title", "level", "win", "attrs", "message"]
 
@@ -427,7 +428,7 @@ def search_events(text: Annotated[str | None, Field(description="Words in the ev
                   ip: str | None = None, start: Start = None, end: End = None, limit: Limit = 25) -> Answer:
     """Quick text search across everything collected. For anything more exact, write a run_query."""
     a = ask(filters(text, event_ids, data_type, command_contains, path_contains, user, ip),
-               ["data_type", "time_desc", "proc_name", "proc_cmd", "file_path", "key_path", "user", "src_ip", "message"],
+               ["data_type", "time_desc", "proc_name", "proc_cmd", "file_path", "key_path", "user", "src_ip", "action", "error_code", "cloud_region", "cloud_key", "message"],
                image, start, end, limit)
     if a.status in ("ok", "no_results"):
         a.notes = no_network_log(image, ip or 3 in (event_ids or [])) + ([ANY_DRIVE] if path_contains and DRIVE.match(path_contains) else []) + a.notes
@@ -539,7 +540,7 @@ def run_query(why: Annotated[str, Field(min_length=5, max_length=500, descriptio
     c = ownquery.Check()
     try:
         mine, counts = c.query(query), c.aggs(aggs) if aggs else None
-        show = COMMON + [f if f in ("win", "attrs", "log") else c.field(f) for f in fields or ["user", "proc_name", "proc_cmd", "message"]]
+        show = COMMON + [f if f in ("win", "attrs", "log") else c.field(f) for f in fields or ["user", "proc_name", "proc_cmd", "action", "error_code", "cloud_region", "message"]]
         order = ownquery.sorting(c, sort)
     except ownquery.BadQuery as e:
         return {"status": "bad_query", "note": str(e)}
@@ -653,8 +654,8 @@ class TimeRule(BaseModel):
 
 
 class LogFormat(BaseModel):
-    kind: Annotated[Literal["apache", "w3c", "syslog", "jsonl", "json", "csv", "keyvalue", "regex", "text"], Field(
-        description="apache: Apache or nginx access log, common or combined. w3c: IIS or anything with a #Fields line. Both need no fields, time or pattern. syslog: gives when, host, program, pid, text; needs time. keyvalue: a=b pairs. text: configs and notes, one record per line, no time")]
+    kind: Annotated[Literal["cloudtrail", "apache", "w3c", "syslog", "jsonl", "json", "csv", "keyvalue", "regex", "text"], Field(
+        description="cloudtrail: AWS CloudTrail in any layout; pass the folder; needs no fields, time or pattern. apache: Apache or nginx access log, common or combined. w3c: IIS or anything with a #Fields line. Both need no fields, time or pattern. syslog: gives when, host, program, pid, text; needs time. keyvalue: a=b pairs. text: configs and notes, one record per line, no time")]
     log_type: Annotated[str, Field(min_length=3, max_length=80, description="What it is, e.g. fortigate traffic log")]
     explanation: Annotated[str, Field(min_length=20, max_length=1500, description="How you worked out the format, the field meanings and the timezone, and what you're unsure of")]
     time: TimeRule | None = None
@@ -697,17 +698,19 @@ KeepRule = Annotated[dict | None, Field(description=(
 
 
 @tool(ADD)
-def try_log_format(file: Annotated[str, Field(description="As listed in case_status, e.g. logs/access.log. For many files of one kind, a folder (logs/web/) or a pattern (logs/web/access.log*)")], format: LogFormat, keep: KeepRule = None) -> dict:
+def try_log_format(file: Annotated[str, Field(description="As listed in case_status, e.g. logs/access.log. For many files of one kind, or CloudTrail, a folder (logs/web/) or a pattern (logs/web/access.log*)")], format: LogFormat, keep: KeepRule = None) -> dict:
     """Test your reading of an unknown log, export or config. Look at a sample in /evidence/logs first and work out the format.
     Ordinary code applies it and shows the parsed records, the ones that don't fit, how big the whole file is, and what keep would leave out."""
     known = policy.other_logs(caller()[0])
-    files = [file] if file in known else sorted(fnmatch.filter(known, file + "*" if file.endswith("/") else file))
+    files = [file] if file in known or format.kind == "cloudtrail" else sorted(fnmatch.filter(known, file + "*" if file.endswith("/") else file))
     if not files or len(files) > 500:
         raise Refused(f"{file!r} matches {len(files)} files; it must match 1 to 500. Files: {', '.join(list(known)[:20]) or 'none'}")
     request = {"id": f"X-{uuid.uuid4().hex[:8]}", "file": file, "files": files, "format": format.model_dump(exclude_none=True), "keep": keep}
     got = hand_to_loader("try", request, WAIT)
     if got is None:
         raise Broke(f"The log loader gave no answer to {request['id']} within {WAIT:g} seconds")
+    if got["status"] == "fits" and format.kind == "cloudtrail":
+        got["about_missing"] = "Tell your investigator, in chat, which regions and dates are covered, how many files AWS lists that aren't here, and what the warnings say can't be seen. Ask if other accounts or regions exist."
     if got["status"] == "fits":
         got["next"] = f"Check that the values are in the right fields and the times make sense. If anything about them is a guess, ask your investigator. Then call load_log with {request['id']}." + (
             " Then load_log puts it to your investigator, because " + ("only part would be loaded." if keep else f"it is over {ASK_ABOVE_MB:g} MB.") if keep or over_limit(got["whole_file"]) else "")
@@ -732,7 +735,7 @@ def load_log(format_id: str, why: Annotated[str, Field(min_length=20, max_length
     mine = next((q for q in board.questions(case) if q.get("format_id") == format_id), None)
     if mine is None:
         part = asked["keep"]
-        mine = board.ask_person({"question": f"Load {'only part' if part else 'all'} of {asked['file']}" + (f", {len(asked['files'])} files?" if len(asked["files"]) > 1 else "?"), "reason": why, "format_id": format_id,
+        mine = board.ask_person({"question": f"Load {'only part' if part else 'all'} of {asked['file']}" + (f", {n} files?" if (n := result["counts"].get("files") or len(asked["files"])) > 1 else "?"), "reason": why, "format_id": format_id,
                                  "load": {"file": asked["file"], "files": asked["files"], "keep": part, "size": size, "left_out_in_sample": result["counts"].get("left_out_by"), "warnings": result["warnings"]}})
     if mine.get("answer"):
         return ({"status": "loading", "note": "Approved. case_status will say when it is ready."} if mine["answer"]["ok"]

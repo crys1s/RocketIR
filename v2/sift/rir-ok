@@ -113,7 +113,11 @@ for q in [] if wanted else answer.get("questions", []):
             show("", part) if part.strip() else print()
         print(f"\n  Evidence, {len(start['evidence'])} item(s):")
         for r in start["evidence"]:
-            show("Item", f"{r['name']}: {r['status']}" + (f", {r['records']:,} records" if r.get("records") else "") + (f", {', '.join(r['computers'])}" if r.get("computers") else "") + (f", event logs from {r['from'][:16]} to {r['to'][:16]} UTC" if r.get("from") else ""))
+            show("Item", f"{r['name']}: {r['status']}" + (f", {r['records']:,} records" if r.get("records") else "") + (f", {', '.join(r['computers'])}" if r.get("computers") else "") + (f", {r['files']:,} files" if r.get("files") else "") + (f", {'records' if r.get('regions') else 'event logs'} from {r['from'][:16]} to {r['to'][:16]} UTC" if r.get("from") else ""))
+            for x in r.get("regions", []):
+                show("  region", x)
+            if r.get("file_check"):
+                show("  files", r["file_check"])
             if r.get("artifacts") or r.get("event_logs"):
                 show("  has", ", ".join(r["event_logs"] + r["artifacts"]))
             if r.get("missing"):

@@ -117,10 +117,10 @@ class Case:
     def gaps(self) -> list[tuple[str, str]]:
         """What this work could not see. Taken from the ingest checks, not from the agents."""
         out = []
-        for label, h in {**self.manifest["hosts"], **{k: v for k, v in self.logs.items() if v["status"] != "not_loaded"}}.items():
+        for label, h in {**self.manifest["hosts"], **{k: v for k, v in self.logs.items() if v["status"] not in ("not_loaded", "part_of")}}.items():
             if h["status"] not in ("ready", "ready_with_warnings"):
                 out.append((label, f"Not searched: {h['status']}"))
-            out += [(label, x) for x in [*h.get("problems", []), *h.get("warnings", [])]]
+            out += [(label, x) for x in [*h.get("problems", []), *h.get("warnings", []), *h.get("limits", [])]]
             if self.evidence and str(h.get("evidence", "")).startswith("not registered"):
                 out.append((label, "Hash never registered, so nothing shows this file is unchanged"))
             if p := h.get("partial"):

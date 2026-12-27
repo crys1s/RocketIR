@@ -301,7 +301,11 @@ def go_ahead(a):
     rows = records.evidence_list(load(state / "manifest.json"), load(state / "logs.json"), load(data_dir() / "custody" / a.case / "evidence.json"))
     for r in rows:
         print(plain(f"{r['name']}\n  {r['status']}, {r.get('records') or 0:,} records. {r['integrity']}"))
-        for k in ("event_logs", "artifacts", "missing", "problems"):
+        if r.get("file_check"):
+            print(plain(f"  {r['files']:,} files; {r['file_check']}"))
+        elif r.get("files"):
+            print(plain(f"  {r['files']:,} files"))
+        for k in ("regions", "event_logs", "artifacts", "missing", "problems"):
             if r.get(k):
                 print(plain(f"  {k.replace('_', ' ')}: {', '.join(r[k])}"))
     if not rows:
@@ -359,14 +363,20 @@ def briefing(a):
 
 def logs(a):
     asked = {r["id"]: r for r in lines(data_dir() / "findings" / a.case / "formats.jsonl")}
-    for name, e in sorted(load(data_dir() / "state" / a.case / "logs.json").items()):
+    every = load(data_dir() / "state" / a.case / "logs.json")
+    if groups := records.unread(every):
+        print("\n".join(plain(f"{g['name']}  not read, {g['files']:,} files") for g in groups))
+    hidden = {k for g in groups for k in g["parts"]} | {k for k, e in every.items() if e["status"] == "part_of"}
+    for name, e in sorted((k, e) for k, e in every.items() if k not in hidden):
         print(f"\n{name}  {e['status']}" + (f"  {e.get('records', '?')} records, read as '{e['log_type']}' by {e['format_by']}'s agent" if "format_by" in e else ""))
         if r := asked.get(e.get("format_id")):
             print(plain(f"  Why:    {r['format'].get('explanation', '-')}\n  Fields: {', '.join(f'{k}={v}' for k, v in r['format'].get('fields', {}).items()) or '-'}\n  Time:   {r['format'].get('time') or 'none'}"))
         if part := e.get("partial"):
             print(plain(f"  PARTIAL {part['loaded']:,} of {part['of']:,} records, approved by {part['approved_by']}\n  Kept:   {json.dumps(part['keep'])}\n  Reason: {part['why']}"))
-        for w in e.get("warnings", []):
-            print(f"  warning {w}")
+        if e.get("cloud"):
+            print(plain(f"  {e.get('files', 0):,} files; {e.get('file_check')}"))
+        for w in e.get("warnings", []) + e.get("limits", []):
+            print(plain(f"  warning {w}"))
 
 
 def questions(a):

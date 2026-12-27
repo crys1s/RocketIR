@@ -23,6 +23,8 @@ def evidence_list(manifest: dict, logs: dict, registered: dict) -> list[dict]:
     """Every piece of evidence on the case, what it covers and what it can't show. Built here, so an agent can't leave a row out."""
     import artifacts
     rows, checks = [], {e["label"]: e for e in registered.values()}
+    groups = unread(logs, {k for k, e in checks.items() if not e.get("ok", True)})          # a file that failed its hash check keeps its own row
+    grouped = {k for g in groups for k in g["parts"]}
     for name, h in manifest.get("hosts", {}).items():
         p = h.get("plaso", {})
         channels, counts = p.get("channels", {}), artifacts.coverage(p.get("data_types", {}))
@@ -34,11 +36,44 @@ def evidence_list(manifest: dict, logs: dict, registered: dict) -> list[dict]:
                      "missing": [a for a, n in every.items() if not n] + ([] if any("sysmon" in c.lower() for c in channels) else ["Sysmon (network connections)"]) + ([] if "Security" in channels else ["Security log"]),
                      "problems": h.get("problems", [])[:3], "made_by": f"copied from the index {h['existing_index']}" if h.get("existing_index") else "", "id": h.get("image_id", "")})
     for name, v in logs.items():
+        if v["status"] == "part_of":                                 # shown once, as the account it belongs to
+            continue
+        if v.get("cloud"):
+            mine = [k for k, x in logs.items() if x["status"] == "part_of" and name in x["of"] and not x.get("role")]
+            rows.append({"name": name, "status": "loaded" if v["status"].startswith("ready") else f"NOT USABLE: {v['status']}", "records": v.get("records", 0), "from": v.get("first"), "to": v.get("last"), "files": len(mine),
+                         "regions": [f"{r}: {g['records']:,} records, {g['first'][:10]} to {g['last'][:10]}" for r, g in v.get("regions", {}).items()], "file_check": v.get("file_check"),
+                         "problems": v.get("warnings", []) + v.get("limits", []), "id": v.get("image_id", ""), "parts": mine})
+            continue
+        if v["status"] == "not_loaded" and name in grouped:
+            continue
         rows.append({"name": name, "status": "loaded" if v["status"].startswith("ready") else "NOT READ YET" if v["status"] == "not_loaded" else f"NOT USABLE: {v['status']}", "bytes": v.get("bytes"), "id": str(v.get("sha256") or v.get("bytes") or "")})
-    known = {r["name"] for r in rows}
+    rows += groups
+    known = {r["name"] for r in rows} | set(logs)
     rows += [{"name": n, "status": "NOT LOADED: registered, but nothing was processed from it", "bytes": e["bytes"], "id": e["sha256"]} for n, e in checks.items() if n not in known]
     for r in rows:
-        r["integrity"] = checks[r["name"]]["status"] if r["name"] in checks else "NOT REGISTERED: no hash was recorded"
+        if (parts := r.pop("parts", None)) is None:
+            r["integrity"] = checks[r["name"]]["status"] if r["name"] in checks else "NOT REGISTERED: no hash was recorded"
+        else:
+            bad, some = [k for k in parts if k in checks and not checks[k].get("ok", True)], sum(k in checks for k in parts)
+            r["integrity"] = f"PROBLEM with {len(bad)} file(s), such as {bad[0]}: {checks[bad[0]]['status']}" if bad else f"{some:,} of {len(parts):,} files have a recorded hash" if some else "NOT REGISTERED: no hash was recorded"
+    return rows
+
+
+MANY = 50
+
+
+def unread(logs: dict, alone: set = frozenset()) -> list[dict]:
+    """Files nobody has read, by top folder when there are too many to list. Nothing is left out: each row says how many it stands for."""
+    names, out = [k for k, v in logs.items() if v["status"] == "not_loaded" and k not in alone], {}
+    if len(names) <= MANY:
+        return []
+    for k in names:
+        folder = "/".join(k.split("/")[:2]) + "/" if k.count("/") > 1 else "logs/ (files directly in it)"
+        out.setdefault(folder, []).append(k)
+    rows = []
+    for folder, parts in out.items():
+        size = sum(logs[k].get("bytes") or 0 for k in parts)
+        rows.append({"name": folder, "status": "NOT READ YET", "files": len(parts), "bytes": size, "id": f"{len(parts)} files, {size} bytes", "parts": parts})
     return rows
 
 
@@ -50,11 +85,17 @@ def checklist(case: str, manifest: dict, logs: dict) -> list[dict]:
     items = [{"item": f"Q{n}", "kind": "question", "text": q} for n, q in enumerate(asked, 1)]
     items += [{"item": k, "kind": "evidence", "text": k} for k, v in {**manifest.get("hosts", {}), **logs}.items() if v["status"].startswith("ready") and not k.upper().startswith("BASELINE")]
     closed = {(c["kind"], c["text"]): c for c in lines(case, "closed")}          # by text, so a reworded question is open again
-    return [{**i, "closed": closed.get((i["kind"], i["text"]))} for i in items]
+    decided = {d["id"]: d for d in lines(case, "decisions")}                   # the newest decision on each finding
+    out = []
+    for i in items:
+        c = closed.get((i["kind"], i["text"]))
+        gone = [decided[f] for f in (c or {}).get("findings", []) if f in decided and decided[f]["decision"] == "DECLINED"]
+        out.append({**i, "closed": None, "reopened": f"{gone[0]['id']}, which it rested on, was declined by {gone[0]['by']}"} if gone else {**i, "closed": c})
+    return out
 
 
 def still_open(items: list[dict]) -> list[str]:
-    return [i["item"] + (f": {i['text']}" if i["kind"] == "question" else "") for i in items if not i["closed"]]
+    return [i["item"] + (f": {i['text']}" if i["kind"] == "question" else "") + (f" (open again: {i['reopened']})" if i.get("reopened") else "") for i in items if not i["closed"]]
 
 
 def new_since(go_ahead: dict, rows: list[dict]) -> list[str]:

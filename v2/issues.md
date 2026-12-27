@@ -175,6 +175,31 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limit:** it proves the agent looked, not that it looked well.
 - **Test:** `test_checklist`, `test_report`
 
+### RIR-057 A declined finding could still answer a question (high)
+
+- **Problem:** `records.checklist` never looked at decisions, so an item closed as "answered" stayed closed after a person declined the finding it rested on, and the report could go out.
+- **Fix:** an item is open again as soon as a finding it cites is declined, and says which finding and who declined it.
+- **Test:** `test_cloudtrail_case` in `mcp/tests`. It fails with the old code.
+
+### RIR-058 Files past the first 2,000 were left off the evidence list (high)
+
+- **Problem:** `loader.notice_files` read the first 2,000 paths and dropped the rest silently. `case_status` also cut its list at 100.
+- **Fix:** every file is listed. Over 50 unread files are grouped by top folder, with the number and size of each group. A file that failed its hash check keeps its own row.
+- **Test:** `test_more_than_two_thousand_files` with 2,600 files.
+
+### RIR-059 CloudTrail loaded without a searchable IP, or not at all (high)
+
+- **Problem:** AWS writes service names where an IP address goes, which made the loader refuse the field. `lookup-events` output wasn't read.
+- **Fix:** `ingest/cloudtrail.py`, used through `try_log_format` with kind `cloudtrail`. IP addresses go in `src_ip` and services in `cloud_via`.
+- **Also:** repeats removed by event ID, one piece of evidence for each account, digest files used to find missing and changed files, signatures checked when the public keys are supplied.
+- **Test:** `ingest/tests/test_cloudtrail.py`. The signed text matches the one in AWS's own command line tool.
+
+### RIR-062 A small hostile JSON file could use up all memory (high)
+
+- **Problem:** JSON nested 100,000 levels deep (100 KB) made the reader use many GB, and the machine killed the process. Any JSON log could do it. Found while testing RIR-059.
+- **Fix:** nesting is measured before parsing, and anything deeper than 200 levels is refused with a reason.
+- **Test:** `test_hostile_nesting` in `ingest/tests/test_more.py`.
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
@@ -184,10 +209,10 @@ These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR
 
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
-| RIR-057 | high | `records.checklist` never looks at decisions, so an item closed as "answered" stays closed after a person declines the finding it rests on. `close_item` refuses a declined finding only at the moment of closing. Reproduced | Reopen an item when a finding it cites is declined or replaced |
-| RIR-058 | high | `loader.notice_files` lists the first 2,000 paths under `logs/` (folders count too) and drops the rest silently, so the evidence list and go-ahead can miss files. 2,602 files present, 2,001 listed. A CloudTrail export easily has more | List all, or group by folder, and always say how many weren't listed |
-| RIR-059 | high | CloudTrail with `sourceIPAddress` mapped to `src_ip` is refused as soon as over 5% of records hold a service name such as `lambda.amazonaws.com`. Leaving the field out loads everything, but IP searches then miss it. `lookup-events` output, with the record as a string inside `CloudTrailEvent`, fails with "the time can't be read" | A CloudTrail reader: IP or service name in separate fields, and string-wrapped records opened |
-| RIR-060 | medium | No cloud fields in the mapping (account, region, access key, role issuer, error code), no AWS playbooks or searches, and nothing checks which regions, accounts or hours are missing | See the cloud proposal |
+| RIR-060 | medium | CloudTrail loads with its own fields and a check for missing files and regions, but there are no AWS searches or playbooks. The agent writes its own queries from a one-page guide | Five searches, six playbooks |
+| RIR-063 | medium | No Azure reader: activity log, Entra sign-ins (four kinds) and audit logs, storage and Key Vault logs | A reader that fills the same cloud fields |
+| RIR-064 | medium | No Google Cloud reader: audit logs from bucket exports or `gcloud logging read` | The same |
+| RIR-065 | low | CloudTrail reader: no CSV from the console. Trying a folder stops after 60 seconds (about 700 MB of text), so what is missing is only complete after loading. Reads about 11 MB of text a second, twice. Tested on made-up files, never on real AWS logs | Test on a public dataset, then speed it up if needed |
 | RIR-061 | medium | Nothing looks for agentic attack frameworks (ARTEX and similar) or machine-speed activity | See the cloud proposal |
 
 ### From the code review, 25 December 2026

@@ -16,7 +16,7 @@ Each says what to answer, what to run, what innocent things look the same, what 
 | A cleared log, a gap in time, or file times that don't fit | [hidden-tracks.md](hidden-tracks.md) |
 | Encrypted files, ransom notes, deleted backups | [ransomware.md](ransomware.md) |
 
-Web servers: [../web-logs.md](../web-logs.md). Mail compromise in Microsoft 365 isn't covered here.
+Web servers: [../web-logs.md](../web-logs.md). AWS: [../aws-logs.md](../aws-logs.md). Mail compromise in Microsoft 365 isn't covered here.
 
 The lines in `text` blocks are tool calls: the tool's name, then its arguments. Replace IMAGE, USER, FILE, ADDRESS, START and END.
 They are where to begin, not the whole job. Write your own `run_query` as soon as you have something exact to look for.

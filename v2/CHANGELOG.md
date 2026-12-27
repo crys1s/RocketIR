@@ -7,9 +7,24 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
-### 26 December 2026: second audit
+### 26 December 2026: AWS CloudTrail, and two bugs that could hide a gap
 
-**Found, not fixed:** RIR-057 to RIR-061. Two are bugs that can hide a gap in a report (RIR-057, RIR-058). The rest cover AWS logs and AI attack tools, which have a written proposal.
+**Added**
+
+- A CloudTrail reader for shared files (RIR-059). One piece of evidence for each AWS account, repeats removed, and a list of what is missing: files, regions, days and S3 file reads.
+- Checks against AWS's digest files: missing files, changed files, and signatures when the public keys are supplied.
+- Shared cloud fields, such as `cloud_key`, `cloud_role` and `error_code`, meant to serve Azure and Google Cloud later.
+- A one-page guide for the agent, `sift/guides/aws-logs.md`.
+
+**Fixed**
+
+- A question opens again when the finding it rests on is declined (RIR-057).
+- Every log file is counted on the evidence list, however many there are (RIR-058).
+- Deeply nested JSON can no longer use up all memory (RIR-062). Found while testing the reader.
+
+**Not tested:** real AWS logs, a real OpenSearch, or a real model on an AWS case.
+
+**Found, not fixed:** RIR-060, RIR-061, RIR-063 to RIR-065.
 
 ## Beta
 

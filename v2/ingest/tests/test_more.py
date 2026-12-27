@@ -155,6 +155,15 @@ class Web(Formats):
         self.assertEqual((good[0]["proc_name"], good[0]["host_reported"], good[0]["log"]["text"][:15], stop), ("sshd", "web1", "Failed password", []))
         t, good, *_ = self.go(f'203.0.113.9 - {"A" * 40000} [05/Jan/2026:10:00:01 +0000] "GET / HTTP/1.1" 401 1\n', dict(kind="apache")); self.assertEqual((len(good[0]["user"]), t["shortened"]), (8000, 1))
 
+    def test_hostile_nesting(self):
+        p = self.d / "deep.json"; p.write_text('{"a": [' + "[" * 100_000)
+        with self.assertRaisesRegex(formats.BadFormat, "nested"): list(formats.Format(dict(kind="json", log_type="x", explanation="x")).documents(p, loader.tally()))
+        p.write_text('{"a": 1}\n' + "[" * 100_000 + "\n" + '{"b": ' * 5000 + "1" + "}" * 5000 + '\n{"s": "' + "[" * 900 + '\\\\\\"[["}\n'); t = loader.tally()
+        self.assertEqual([d["data_type"] for _, d in formats.Format(dict(kind="jsonl", log_type="x", explanation="x")).documents(p, t)], ["other:log", "other:unparsed", "other:unparsed", "other:log"])
+        d = formats.Depth()                                              # any way of cutting the same text gives the same answer
+        for c in b'{"a\\\\": "[[\\"[", "b": [[1]]}': d.feed(bytes([c]))
+        self.assertEqual((d.depth, d.inside), (0, False))
+
     def test_keep(self):
         text = "".join(f'10.0.{i % 4}.5 - - [05/Jan/2026:10:{i // 60:02d}:{i % 60:02d} +0000] "GET /p{i} HTTP/1.1" {500 if i % 50 == 0 else 200} 1\n' for i in range(600)) + "junk\n"
         p = self.d / "a.log"; p.write_text(text); f = formats.Format(dict(kind="apache", log_type="web"))

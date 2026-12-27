@@ -341,6 +341,21 @@ tests it. Then ordinary code, not the model, reads every line.
   file doesn't state. Look at one record yourself before relying on a new log type.
 - **Not covered:** packet captures and other binary files. Convert those to text first, for example with Zeek.
 
+### AWS CloudTrail
+
+Put every shared CloudTrail file in one folder, such as `/srv/rir/evidence/<case>/logs/aws/`, in any layout. S3 log files,
+`lookup-events` output and one record per line all work. RocketIR never connects to AWS and needs no AWS keys.
+
+- **One piece of evidence for each account.** It shows on the evidence list and must be checked before the report, like a host.
+- **Repeats are removed**, and two different records with the same ID are kept and marked.
+- **It says what is missing:** regions with records, days without any, S3 file reads that were never recorded.
+- **Digest files prove more.** Copy the `CloudTrail-Digest` folder too, and RocketIR lists files AWS delivered that you don't have,
+  and files changed since. To check AWS's signatures as well, save the public keys in the same folder:
+  `aws cloudtrail list-public-keys --start-time ... --end-time ... > keys.json`, once for each region.
+- **The newest digest in each region can't be verified**, because its signature is written in the next one.
+- **Not covered yet:** CSV from the console (download JSON), pulling logs from S3, and AWS searches and playbooks. The agent writes its
+  own queries, with a short guide in `sift/guides/aws-logs.md`.
+
 ### Very large files
 
 1. `rir-survey` sizes up a file in seconds, by looking at 40 places in it.
