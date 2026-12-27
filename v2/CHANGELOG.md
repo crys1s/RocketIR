@@ -7,6 +7,13 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 27 December 2026: audit, nothing fixed yet
+
+**Found:** RIR-070 to RIR-081. The largest are in the cloud work: the AI attack tool check, missing cloud actions, a missed theft, and refused export formats.
+
+**Checked:** a new made-up case with six hosts and AWS logs, through the containers (16 of 16 steps found, 69 of 69 playbook calls work). Also 40 harmless
+and 35 attack cases made at random, a public CloudTrail set, and loads that overlap or are killed. OpenSearch was still a stand-in.
+
 ### 27 December 2026: three clouds, and signs of AI attack tools
 
 **Added**

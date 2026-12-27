@@ -84,6 +84,23 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-068 | The AI attack tool check has only been tested on cases we made up ourselves |
 | RIR-069 | The cloud searches haven't run on a real OpenSearch database |
 
+**From the audit on 27 December 2026**
+
+| Issue | What is wrong |
+|---|---|
+| RIR-070 | The AI attack tool check says "automated" for nearly every company, even with no attacker |
+| RIR-071 | It named an attack tool in 2 of 40 harmless cases |
+| RIR-072 | Many important cloud changes aren't pointed out, only counted |
+| RIR-073 | It missed a real example of data theft with a stolen server role |
+| RIR-074 | Cloud logs exported from Splunk, Elastic, Azure and others can't be loaded, and the error blames the file |
+| RIR-075 | Nobody is told when evidence changes after loading |
+| RIR-076 | A load that is cut off stays half done, and the case can still be closed |
+| RIR-077 | Hidden characters planted by an attacker reach the agent unmarked |
+| RIR-078 | One answer is longer than it needs to be |
+| RIR-079 | Some code is too tangled to change safely, and four of the agent's guards have no direct tests |
+| RIR-080 | There are no numbered versions and no safe way to update |
+| RIR-081 | When you approve a finding, you aren't shown how solid its proof trail is |
+
 **Later, when several people or agents use it**
 
 We're making it work well for one person first.
