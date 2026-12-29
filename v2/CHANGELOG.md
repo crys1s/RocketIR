@@ -7,6 +7,10 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 29 December 2026: a plain VM is enough for the agent
+
+- `sift/install-base.sh` installs the required packages and Claude Code on a plain Ubuntu 22.04+ or Debian 12+ VM. SIFT is now optional.
+
 ### 29 December 2026: long command lines load, and wrong counts are refused
 
 Found by `check` on a real OpenSearch 3.5.0.

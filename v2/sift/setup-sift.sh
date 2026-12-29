@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Turn a SIFT VM into the agent's workstation. Run once as root, then snapshot the VM.
+# Turn a SIFT or plain Ubuntu/Debian VM into the agent's workstation. Run once as root, then snapshot the VM.
 #   sudo ./setup-sift.sh --host-ip 10.0.20.10 --ca ca.crt [--mcp-name mcp.rir.lab] [--host-data /srv/rir] [--ollama 10.0.20.30:11434]
 #        [--memory 6G] [--cpu 200%]      most that one agent may use
-# Install first: nfs-common nftables auditd rsyslog sleuthkit, and Claude Code (or Codex) for all users.
+# Run install-base.sh first. It installs the packages this needs, and Claude Code for all users.
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")"

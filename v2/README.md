@@ -43,12 +43,17 @@ Updating an older copy? Run `sudo host/setup-host.sh` again for the new folders,
 
 ## 2. SIFT VM
 
+SIFT is optional. A plain Ubuntu 22.04+ or Debian 12+ VM works too: add forensic tools with `apt` as a case needs them. This guide says
+"SIFT" for either one.
+
 ```bash
-sudo apt install sudo nfs-common nftables auditd rsyslog sleuthkit
-# install Claude Code (or Codex) so that every user can run it
-# copy the sift/ folder and /srv/rir/secrets/ca.crt from the host, then:
+# copy the sift/ folder and /srv/rir/secrets/ca.crt from the host, then in sift/:
+sudo ./install-base.sh --host-ip 10.0.20.10      # required packages and Claude Code for every user, then tests the way to the host
+# take a snapshot here: the next step locks the VM down
 sudo ./setup-sift.sh --host-ip 10.0.20.10 --ca ca.crt
 ```
+
+For Codex, install it yourself so that every user can run it.
 
 Take a clean snapshot. Then add the same outbound rules to your hypervisor's firewall for the whole VM.
 
