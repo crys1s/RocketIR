@@ -1,6 +1,6 @@
 """A small HTTP stand-in for OpenSearch, so the real client library is exercised.
 It checks documents against mapping.json and evaluates the few query types used here.
-It is not OpenSearch: run `docker compose run --rm check` on a real cluster too."""
+It is not OpenSearch: run `sudo docker compose run --rm check` on a real cluster too."""
 import difflib, ipaddress, itertools, json, re, threading
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit

@@ -62,4 +62,4 @@ if [ $nfs = yes ]; then
   touch /etc/exports.d/rocketir.exports    # case.py adds each case's folders for the machines working on it
   if command -v exportfs >/dev/null; then exportfs -ra; else echo "Install nfs-kernel-server, then run: exportfs -ra" >&2; fi
 fi
-echo "Host ready. Next: docker compose up -d --build"
+echo "Host ready. Next: sudo docker compose up -d --build"

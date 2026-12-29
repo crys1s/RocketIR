@@ -47,6 +47,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-072 | Many important cloud changes were only counted | Far more are sorted, and the rest are listed by name |
 | RIR-073 | It missed a real example of data theft with a stolen server role | It warns when a server's access is used elsewhere, and lists who read files |
 | RIR-074 | Cloud logs exported from Splunk, Elastic, Azure and others couldn't be loaded | The common ones load, and a refusal gives the real reason |
+| RIR-082 | The setup script told you to run a command that failed with "permission denied" | It shows the command that works |
 
 ## Still open
 

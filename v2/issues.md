@@ -270,6 +270,13 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limit:** no Parquet or Avro.
 - **Test:** `ingest/tests/test_exports.py`
 
+### RIR-082 Setup told you to run a command that fails (low)
+
+- **Seen:** `docker compose up -d --build`, copied from the last line of `setup-host.sh`, stopped with `open .env: permission denied`.
+- **Cause:** setup runs as root and writes `.env` with mode 600, so Compose needs root too. The script's message, and several others, left out `sudo`.
+- **Fix:** every printed or documented `docker compose` command now starts with `sudo`. `.env` stays readable by root only, because it holds the passwords.
+- **Test:** none
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.

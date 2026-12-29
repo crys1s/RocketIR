@@ -7,6 +7,10 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 29 December 2026: setup shows a command that works
+
+- `docker compose` commands in messages and guides now start with `sudo`, because `.env` is readable by root only (RIR-082).
+
 ### 27 December 2026: version 1 removed
 
 - The first version's code, playbooks, saved cases and README are gone. They stay in the git history, up to commit `ad76eca`.

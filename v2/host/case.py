@@ -332,7 +332,7 @@ def use_index(a):
         path, end = out / f"{request['id']}-{mode}.json", time.monotonic() + wait
         while not path.exists():
             if time.monotonic() > end:
-                sys.exit("No answer from the loader. Is it running? docker compose ps loader")
+                sys.exit("No answer from the loader. Is it running? sudo docker compose ps loader")
             time.sleep(0.3)
         return json.loads(path.read_text())
     got = send("index-look", 120)

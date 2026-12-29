@@ -32,9 +32,12 @@ sudo docker compose up -d --build
 sudo docker compose run --rm check       # must print only "ok" lines
 ```
 
+`open .env: permission denied`? Put `sudo` in front. `.env` holds the passwords, so only root can read it, even if your account is in the
+`docker` group.
+
 **Do not skip `check`.** It proves that partial matching, exports and the read-only account work on your cluster.
 
-Updating an older copy? Run `setup-host.sh` again for the new folders, rebuild with `docker compose up -d --build`, and run
+Updating an older copy? Run `sudo host/setup-host.sh` again for the new folders, rebuild with `sudo docker compose up -d --build`, and run
 `setup-sift.sh` again on each SIFT VM.
 
 ## 2. SIFT VM
@@ -114,7 +117,7 @@ None of these needs the others, and **OpenRelik is optional**.
 
 **Starting from an existing index**
 
-1. Start the stack with the extra file: `docker compose -f compose.yaml -f compose.import.yaml up -d`
+1. Start the stack with the extra file: `sudo docker compose -f compose.yaml -f compose.import.yaml up -d`
    - Index on another server: first set `SOURCE_OPENSEARCH_URL`, `_USER`, `_PASS` and, for a test certificate, `_VERIFY=false` in `.env`.
    - To push one into RocketIR's OpenSearch: use `https://127.0.0.1:9200`, the account `rir_import` (`RIR_IMPORT_PASS` in `.env`) and a name starting with `import-`.
 2. Copy the evidence files into the case's evidence folder and register them. The agent can work without them, but nothing can then be checked against an original.
@@ -271,7 +274,7 @@ sudo docker compose run --rm ingest-memory ir-2026-0001
 
 ## The report and the workbook
 
-`docker compose run --rm report <case>` writes two files to `/srv/rir/reports/<case>/`:
+`sudo docker compose run --rm report <case>` writes two files to `/srv/rir/reports/<case>/`:
 
 - **Word:** summary, briefing, each finding with its confidence and strongest objection, timeline, indicators, evidence hashes, and
   what could not be seen.

@@ -25,7 +25,7 @@ gzip -f "$out/$image.jsonl"
 if [[ ${image,,} == *.plaso ]]; then
   rm -f -- "${out:?}/work.plaso"
   sha256sum "$out"/* > "$out/SHA256SUMS.txt"
-  echo "Exported. Add ${image}_hayabusa.csv to $out if you have one, then: docker compose run --rm ingest $case_name"
+  echo "Exported. Add ${image}_hayabusa.csv to $out if you have one, then: sudo docker compose run --rm ingest $case_name"
   exit 0
 fi
 hayabusa=${HAYABUSA:-/opt/hayabusa/hayabusa}
@@ -38,4 +38,4 @@ else
   echo "No Hayabusa at $hayabusa; add ${image}_hayabusa.csv to $out yourself" >&2
 fi
 sha256sum "$out"/* > "$out/SHA256SUMS.txt"
-echo "Next: docker compose run --rm ingest $case_name"
+echo "Next: sudo docker compose run --rm ingest $case_name"

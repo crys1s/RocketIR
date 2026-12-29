@@ -39,7 +39,7 @@ services:
     networks: [data]
     depends_on: {opensearch: {condition: service_healthy}}
 
-  # docker compose run --rm ingest <case>
+  # sudo docker compose run --rm ingest <case>
   ingest:
     <<: *hardened
     restart: "no"
@@ -57,7 +57,7 @@ services:
       - ${RIR_DATA}/custody:/custody:ro
     networks: [data]
 
-  # docker compose run --rm ingest-memory <case>     loads what host/memory.sh made
+  # sudo docker compose run --rm ingest-memory <case>     loads what host/memory.sh made
   ingest-memory:
     <<: *hardened
     restart: "no"
@@ -75,7 +75,7 @@ services:
       - ${RIR_DATA}/state:/state
     networks: [data]
 
-  # docker compose run --rm report <case> [--drafts]     Word report and Excel timeline, into /srv/rir/reports/<case>
+  # sudo docker compose run --rm report <case> [--drafts]     Word report and Excel timeline, into /srv/rir/reports/<case>
   report:
     <<: *hardened
     restart: "no"
@@ -110,7 +110,7 @@ services:
     mem_limit: 2g
     depends_on: {accounts: {condition: service_completed_successfully}}
 
-  # docker compose run --rm check     proves this OpenSearch behaves as expected
+  # sudo docker compose run --rm check     proves this OpenSearch behaves as expected
   check:
     <<: *hardened
     restart: "no"
@@ -156,7 +156,7 @@ services:
     networks: [lab]
     depends_on: [mcp]
 
-  # docker compose --profile ollama up -d
+  # sudo docker compose --profile ollama up -d
   ollama:
     profiles: [ollama]
     image: ollama/ollama:${OLLAMA_VERSION}

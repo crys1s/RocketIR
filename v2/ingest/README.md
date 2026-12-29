@@ -72,7 +72,7 @@ python -m unittest discover -s tests
 RIR_REAL=/folder/with/REAL.jsonl python -m unittest tests.test_ingest.Real
 ```
 
-The tests need no OpenSearch server. To check your own cluster, run `docker compose run --rm check`.
+The tests need no OpenSearch server. To check your own cluster, run `sudo docker compose run --rm check`.
 
 ## Known limits
 

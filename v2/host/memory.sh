@@ -48,5 +48,5 @@ with open(path, "rb") as f:
 why = {n: (open(f"{out}/{n}.log", errors="replace").read().strip().splitlines() or ["no message"])[-1][:300] for n in failed}
 json.dump({"sha256": h.hexdigest(), "host": host or None, "failed": why}, open(f"{out}/capture.json", "w"), indent=1)
 PY
-if [ -s "$out/info.jsonl" ]; then echo "Next: docker compose run --rm ingest-memory $case_name"
+if [ -s "$out/info.jsonl" ]; then echo "Next: sudo docker compose run --rm ingest-memory $case_name"
 else echo "Volatility couldn't identify this capture. If the log mentions symbols, run again with --fetch-symbols." >&2; exit 1; fi

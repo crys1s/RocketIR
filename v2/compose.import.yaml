@@ -1,5 +1,5 @@
 # Only for starting from an index you already have. Use it with the main file:
-#   docker compose -f compose.yaml -f compose.import.yaml up -d
+#   sudo docker compose -f compose.yaml -f compose.import.yaml up -d
 #
 # Your index is on another OpenSearch server: set SOURCE_OPENSEARCH_URL (and USER, PASS, VERIFY) in .env.
 # You want to push it into RocketIR's OpenSearch: use https://127.0.0.1:9200 on this host, the account
