@@ -229,6 +229,10 @@ class T(unittest.TestCase):
         for bad in ({"x": {"global": {}, "aggs": {}}}, {"x": {"terms": {"field": "user", "min_doc_count": 0}}}, {"x": {"terms": {"field": "user", "script": "1"}}},
                     {"x": {"scripted_metric": {}}}, {"x": {"terms": {"field": "proc_cmd"}}}, {"x": {"terms": {"field": "user", "size": 9999}}}, {"x": {"significant_terms": {"field": "user"}}}):
             self.assertEqual(Q({"match_all": {}}, aggs=bad)["status"], "bad_query", bad)
+        # OpenSearch 3.5 miscounts these without an error, so they are refused, with what to do instead.
+        for bad in ({"terms": {"field": "win.LogonType"}}, {"cardinality": {"field": "log.dstport"}}, {"multi_terms": {"terms": [{"field": "user"}, {"field": "win.LogonType"}]}}):
+            a = Q({"match_all": {}}, aggs={"x": bad}); self.assertEqual(a["status"], "bad_query", bad); self.assertIn("use filters", a["note"])
+        self.assertEqual(Q({"match_all": {}}, sort=[{"win.LogonType": "asc"}])["status"], "bad_query")
         # The case and the ready hosts are added by the server, whatever the query says.
         self.assertEqual(Q(T("user", "rival"))["total"], 0); self.assertEqual(Q({"match_all": {}}, token(OTHER, "rita"))["total"], 1)
         self.assertEqual(Q(T("image", "BAD.E01"))["total"], 0); self.assertTrue(any("BAD.E01 is NOT included" in n for n in Q({"match_all": {}})["notes"]))

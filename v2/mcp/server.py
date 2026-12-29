@@ -527,7 +527,7 @@ def uncollected(channels: set[str], image: str | None) -> list[str]:
 query: any mix of bool, term, terms, range, exists, ids, wildcard, prefix, regexp, fuzzy, match, match_phrase, multi_match.
 aggs: optional counts and timelines (terms, rare_terms, multi_terms, date_histogram, cardinality, min, max, filters, nested as needed).
 The server adds the case and the ready hosts itself. Leave them out.
-Fields by type: {ownquery.guide()}. Event data is under win., e.g. win.TargetUserName, and is case-sensitive, with numbers as text.
+Fields by type: {ownquery.guide()}. Event data is under win., e.g. win.TargetUserName, and is case-sensitive, with numbers as text. You can search and return win. and log. fields, but not count or sort by them.
 Also case-sensitive: {', '.join(ownquery.EXACT_CASE)}. source is plaso (events), hayabusa (alerts on the same events: filter on one or you count twice) or other (logs an agent worked out, with every original field under log.).
 Count paths and commands with proc_group, cmd_group, file_group or service_group; web pages with url_group (no query string) and agent_group. url_decoded has %20 and the like undone.
 In wildcard, write a backslash as two.

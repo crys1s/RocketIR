@@ -18,6 +18,9 @@ services:
       bootstrap.memory_lock: "true"
       OPENSEARCH_JAVA_OPTS: -Xms${OPENSEARCH_HEAP} -Xmx${OPENSEARCH_HEAP}
       OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_ADMIN_PASS:?run host/setup-host.sh first}
+    # The most memory it may use in all. Keep the heap at or below half of this.
+    mem_limit: ${OPENSEARCH_MEM_LIMIT:-8g}
+    memswap_limit: ${OPENSEARCH_MEM_LIMIT:-8g}
     ulimits: {memlock: {soft: -1, hard: -1}, nofile: {soft: 65536, hard: 65536}}
     volumes: ["opensearch:/usr/share/opensearch/data"]
     networks: [data]

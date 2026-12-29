@@ -23,8 +23,12 @@ class Stub:
                 if self.command != "HEAD": self.wfile.write(b)
             def body(self): return self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
             def do_HEAD(self): self.reply(200 if outer.mapping else 404)
+            def do_GET(self):
+                if urlsplit(self.path).path.endswith("_mapping"): self.reply(200, {self.path.split("/")[1]: {"mappings": {"properties": outer.mapping}}})
+                else: self.reply(200)
             def do_PUT(self): 
                 b = json.loads(self.body()); new = b["mappings"]["properties"] if "mappings" in b else b["properties"]
+                if any(k in (outer.mapping or {}) and outer.mapping[k] != v for k, v in new.items()): return self.reply(400, {"error": "Cannot update parameter"})
                 outer.mapping = {**(outer.mapping or {}), **new}; self.reply(200)
             def do_POST(self):
                 body, path = self.body(), self.path.split("?")[0]
@@ -192,6 +196,7 @@ class Stub:
             if t == "date": datetime.fromisoformat(v)
             elif t in ("long", "integer"): assert type(v) is int, (k, v)
             elif t == "ip": ipaddress.ip_address(v)
+            elif t == "wildcard" and self.mapping[k].get("doc_values", True): assert len(v.encode()) <= 32766, k      # OpenSearch 3.5 refuses the whole record
             elif t == "flat_object": assert all(type(x) is str and len(x.encode()) <= 32766 for x in v.values()), k
             else: assert type(v) is str, (k, v)
 

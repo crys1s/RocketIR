@@ -174,6 +174,9 @@ class Check:
 
     def countable(self, name) -> str:
         name = self.field(name)
+        if "." in name:                              # OpenSearch 3.5 answers with an empty or wrong count, and no error
+            raise BadQuery(f"OpenSearch can't count by {name}: the answer would be wrong. For values you know, use filters with a term query for each. "
+                           "For all values, use export_dataset and count in a script.")
         if FIELDS.get(name) in ("text", "wildcard"):
             use = {"proc_path": "proc_group", "proc_cmd": "cmd_group", "file_path": "file_group", "service_name": "service_group", "url": "url_group", "user_agent": "agent_group"}.get(name)
             raise BadQuery(f"OpenSearch can't count by {name}. " + (f"Count by {use}." if use else "Use export_dataset and count it in a script."))
@@ -206,7 +209,7 @@ def sorting(c: Check, given) -> list:
         way = way.get("order") if isinstance(way, dict) else way
         if way not in ("asc", "desc"):
             raise BadQuery('sort looks like [{"@timestamp": "desc"}]')
-        if FIELDS.get(c.field(f)) in ("text", "wildcard"):
+        if FIELDS.get(c.field(f)) in ("text", "wildcard") or "." in f:
             raise BadQuery(f"OpenSearch can't sort by {f}")
         out.append({f: {"order": way, "missing": "_last"}})
     return out

@@ -519,7 +519,9 @@ def ensure_index(client, index: str) -> None:
     if not client.indices.exists(index=index):
         client.indices.create(index=index, body=body)
     else:                                                  # adds fields that are new since the index was made
-        client.indices.put_mapping(index=index, body={"properties": body["mappings"]["properties"]})
+        have = client.indices.get_mapping(index=index)[index]["mappings"].get("properties", {})      # OpenSearch refuses changes to old ones
+        if new := {k: v for k, v in body["mappings"]["properties"].items() if k not in have}:
+            client.indices.put_mapping(index=index, body={"properties": new})
 
 
 def check_evidence(label: str, digest: str, host: dict, case: str) -> None:

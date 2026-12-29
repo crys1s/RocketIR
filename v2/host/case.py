@@ -170,7 +170,7 @@ KINDS = {32: "md5", 40: "sha1", 64: "sha256"}
 def check_e01(path: Path, want: str | None) -> tuple[dict | None, str]:
     """An E01 holds the hash of the disk it was made from. Read the whole disk back and compare."""
     if not shutil.which("ewfverify"):
-        return None, "the hash inside the E01 wasn't checked: install ewf-tools"
+        return None, "the hash inside the E01 wasn't checked: install ewf-tools, or libewf-tools on a host with GIFT packages"
     extra = "sha256" if want and len(want) == 64 else "sha1"          # it does MD5 and one more
     p = subprocess.run(["ewfverify", "-q", "-d", extra, str(path)], capture_output=True, text=True, errors="replace")
     disk = {"stored": {}, "read": {}}
@@ -203,7 +203,7 @@ def judge(e: dict, now: dict, disk: dict | None, about_e01: str) -> tuple[bool, 
         if want == now[n] or disk and want == disk["read"].get(n):
             said.append(f"matches the acquisition {n.upper()}")
         elif e["path"].lower().endswith(".e01") and disk is None:
-            said.append("acquisition hash NOT compared: it covers the disk inside the E01, and ewf-tools isn't installed")
+            said.append("acquisition hash NOT compared: it covers the disk inside the E01, and ewfverify isn't installed")
         else:
             return False, f"MISMATCH with the acquisition {n.upper()}"
     else:

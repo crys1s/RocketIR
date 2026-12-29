@@ -48,6 +48,10 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-073 | It missed a real example of data theft with a stolen server role | It warns when a server's access is used elsewhere, and lists who read files |
 | RIR-074 | Cloud logs exported from Splunk, Elastic, Azure and others couldn't be loaded | The common ones load, and a refusal gives the real reason |
 | RIR-082 | The setup script told you to run a command that failed with "permission denied" | It shows the command that works |
+| RIR-083 | The database had no limit on how much memory it could take | It stops at 8 GB, and you can change that |
+| RIR-084 | On machines with other forensic tools, one package from the guide would not install | The guide names the one that does |
+| RIR-085 | Records with a very long command line couldn't be loaded | They load. Cases made before the fix need to be made again |
+| RIR-086 | Counting by some original log fields gave empty or wrong answers without saying so | It refuses, and says how to get the right count |
 
 ## Still open
 

@@ -1,5 +1,5 @@
 """Artifact fields, grouping, clocks and formats."""
-import gzip, sys, unittest
+import gzip, json, sys, unittest
 from pathlib import Path
 from test_ingest import Base, T0, evtx
 import clock, formats, groups, ingest, loader
@@ -39,6 +39,22 @@ class Artifacts(unittest.TestCase):
         same(r"C:\P\Upd\1.3.36.112\a.exe", r"C:\P\Upd\2.0.1\a.exe")
         differ(r"C:\Users\Public\a.exe", r"C:\Users\bob\a.exe"); differ("curl http://10.0.0.5/a", "curl http://10.0.0.6/a"); differ(r"net use \\10.0.0.5\c$", r"net use \\10.0.0.6\c$")
         differ("nc h:4444", "nc h:5555"); differ("x " + "a " * 400, "x " + "a " * 399 + "b"); self.assertLess(len(group("a" * 9000)), 420)
+
+
+class LongValues(Base):
+    def test_a_very_long_command_is_kept(self):
+        """OpenSearch 3.5 refuses a whole record over one value of more than 32,766 bytes, unless doc values are off."""
+        long = "powershell -enc " + "A" * 40000
+        self.image("DC01.E01"); self.timeline("DC01.jsonl.gz", [evtx(1, T0, 4688, data=data(NewProcessName="C:\\p.exe", CommandLine=long))]); self.storage("DC01.plaso", 1)
+        self.assertNotEqual(self.run_it()["DC01.E01"]["status"], "failed")
+        self.assertEqual([d["proc_cmd"] for d in self.stub.docs.values()], [long])
+
+    def test_an_older_case_still_loads(self):
+        """OpenSearch refuses to change a field that exists, so only new fields are added."""
+        m = json.loads((ingest.HERE / "mapping.json").read_text())["mappings"]["properties"]
+        old = {k: {a: b for a, b in v.items() if a != "doc_values"} for k, v in m.items() if k != "cloud_key"}
+        self.stub.mapping = dict(old); ingest.ensure_index(self.client, "rir-x")
+        self.assertEqual(self.stub.mapping, {**old, "cloud_key": m["cloud_key"]})
 
 
 class Clocks(Base):

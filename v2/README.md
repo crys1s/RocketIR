@@ -24,7 +24,8 @@ Evidence store (hashed) ──► process.sh, memory.sh ──► ingest ──�
 ## 1. Container host
 
 Needs Docker with Compose, Python 3.10+, openssl, `nfs-kernel-server`, and `ewf-tools` to check E01 files. Allow about 8 GB of RAM for
-OpenSearch (4 GB heap, set in `.env`).
+OpenSearch. Its heap is 4 GB (`OPENSEARCH_HEAP` in `.env`) and it can never use more than 8 GB in all (`OPENSEARCH_MEM_LIMIT`).
+If the host has the GIFT forensic packages, install `libewf-tools` instead of `ewf-tools`: the two conflict.
 
 ```bash
 sudo host/setup-host.sh --lab-ip 10.0.20.10

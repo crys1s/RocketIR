@@ -7,6 +7,18 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 29 December 2026: long command lines load, and wrong counts are refused
+
+Found by `check` on a real OpenSearch 3.5.0.
+
+- Records with a value over 32,766 bytes load again (RIR-085). Cases made before this keep the limit: make the case again if a load reports refused records.
+- `run_query` refuses to count or sort by `win.` and `log.` fields, and says what to do instead (RIR-086).
+
+### 29 December 2026: a memory limit for OpenSearch
+
+- OpenSearch can use at most 8 GB. Change it with `OPENSEARCH_MEM_LIMIT` in `.env` (RIR-083).
+- The README names the right E01 package for hosts with the GIFT packages (RIR-084).
+
 ### 29 December 2026: setup shows a command that works
 
 - `docker compose` commands in messages and guides now start with `sudo`, because `.env` is readable by root only (RIR-082).

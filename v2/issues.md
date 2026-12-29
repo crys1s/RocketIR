@@ -277,6 +277,36 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Fix:** every printed or documented `docker compose` command now starts with `sudo`. `.env` stays readable by root only, because it holds the passwords.
 - **Test:** none
 
+### RIR-083 OpenSearch had no memory limit (low)
+
+- **Seen:** the heap was set to 4 GB, but the container itself had no limit on a host with 11 GB.
+- **Fix:** `mem_limit` in `compose.yaml`, 8 GB unless `OPENSEARCH_MEM_LIMIT` is set in `.env`.
+- **Test:** none
+
+### RIR-084 The E01 package in the README can't be installed next to GIFT packages (low)
+
+- **Seen:** `apt install ewf-tools` stopped with unmet dependencies on an Ubuntu 24.04 host that has the GIFT PPA.
+- **Cause:** `ewf-tools` needs Ubuntu's `libewf2`, which conflicts with GIFT's `libewf`.
+- **Fix:** the README names `libewf-tools`, GIFT's own package, for such hosts. It has `ewfverify` too. `case.py` names both.
+- **Test:** none
+
+### RIR-085 A record with a very long value was refused (high)
+
+- **Seen:** `check` failed on OpenSearch 3.5.0: `DocValuesField "proc_cmd" is too large, must be <= 32766`.
+- **Cause:** `wildcard` fields keep doc values by default there, and one value over the limit refuses the whole record.
+- **Risk:** the load is marked failed, and the record left out can be the one that matters, such as a long encoded PowerShell command.
+- **Fix:** `doc_values` is off for every `wildcard` field in `mapping.json`. Nothing counts or sorts by them. `ensure_index()` now adds only new fields, because OpenSearch won't change this on an existing index.
+- **Remaining limit:** an index made before this fix still refuses such records.
+- **Test:** `LongValues` in `ingest/tests/test_more.py`, and `check`
+
+### RIR-086 Counts by `win.` and `log.` fields were wrong (high)
+
+- **Seen:** on OpenSearch 3.5.0, `terms` on `win.LogonType` gave no buckets, and `cardinality` gave 4 where the answer was 2. Neither gave an error.
+- **Cause:** counting by a part of a `flat_object` field doesn't work there. Searching does.
+- **Risk:** an agent reads an empty count as "it never happened".
+- **Fix:** `ownquery.py` refuses to count or sort by them. It suggests `filters` with a term query for each value, or `export_dataset`.
+- **Test:** `test_own_queries`, and `check`
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.

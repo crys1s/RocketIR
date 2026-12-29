@@ -47,14 +47,14 @@ for name, q, want in (
         ("multi_match", {"multi_match": {"query": "created", "fields": ["message"]}}, ["0"]), ("address range", {"term": {"src_ip": "203.0.113.0/24"}}, ["0"]),
         ("list of values", {"terms": {"event_id": [1, 2, 3]}}, ["1"]), ("constant_score", {"constant_score": {"filter": {"term": {"event_id": 1}}}}, ["1"])):
     check("own query: " + name, ownquery.Check().query(q), want)
-for name, a in (("terms", {"terms": {"field": "user"}}), ("rare_terms on an address", {"rare_terms": {"field": "src_ip"}}), ("terms on win.", {"terms": {"field": "win.LogonType"}}),
+for name, a in (("terms", {"terms": {"field": "user"}}), ("rare_terms on an address", {"rare_terms": {"field": "src_ip"}}), ("filters on win.", {"filters": {"filters": {"x": {"term": {"win.LogonType": "10"}}}}}),
                 ("multi_terms", {"multi_terms": {"terms": [{"field": "user"}, {"field": "event_id"}]}}), ("cardinality", {"cardinality": {"field": "proc_name"}}),
                 ("date_histogram", {"date_histogram": {"field": "@timestamp", "fixed_interval": "1h"}}), ("auto_date_histogram", {"auto_date_histogram": {"field": "@timestamp", "buckets": 5}}),
                 ("range", {"range": {"field": "event_id", "ranges": [{"from": 1}]}}), ("ip_range", {"ip_range": {"field": "src_ip", "ranges": [{"mask": "203.0.113.0/24"}]}}),
                 ("filters", {"filters": {"filters": {"x": {"term": {"event_id": 1}}}}}), ("stats", {"stats": {"field": "event_id"}}), ("percentiles", {"percentiles": {"field": "event_id"}})):
     try:
         r = read.search(index=INDEX, body={"size": 0, "query": {"match_all": {}}, "aggs": ownquery.Check().aggs({"n": a})})["aggregations"]["n"]
-        good = bool(r.get("buckets") or r.get("value") or r.get("count") or r.get("values"))
+        good = bool((sum(b["doc_count"] for b in r["buckets"].values()) if isinstance(r.get("buckets"), dict) else r.get("buckets")) or r.get("value") or r.get("count") or r.get("values"))
     except Exception as e: good, r = False, str(e)[:300]
     results.append((f"own counts: {name}", good, r))
 try:
