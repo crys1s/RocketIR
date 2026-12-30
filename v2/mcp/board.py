@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -26,13 +27,7 @@ class Refused(Exception):
 
 
 def add(case: str, name: str, entry: dict) -> dict:
-    folder = ROOT / case
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / f"{name}.jsonl", "a") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
-    return entry
+    return records.append(ROOT / case / f"{name}.jsonl", entry)
 
 
 def age_hours(at: str) -> float:
@@ -173,7 +168,18 @@ def answer_person(case: str, person: str, question_id: str, ok: bool | None, tex
         verdict = "" if ok is None else "Approved. " if ok else "Not approved. "
         add(case, "messages", {"id": f"M-{uuid.uuid4().hex[:8]}", "at": now(), "from": f"investigator {person}", "to": to,
                                "text": f"{verdict}{text}".strip(), "refs": [], "about": question_id, "verified_person": True})
+        if ok and outage(q):                                    # one repair releases everyone the same outage stopped
+            for other in questions(case):
+                if not other["answer"] and outage(other):
+                    add(case, "answers", {"id": other["id"], "by": person, "ok": True, "text": text, "at": now(), "with": question_id})
+                    add(case, "messages", {"id": f"M-{uuid.uuid4().hex[:8]}", "at": now(), "from": f"investigator {person}", "to": other["agent"],
+                                           "text": f"{verdict}{text}".strip(), "refs": [], "about": other["id"], "verified_person": True})
         return q
+
+
+def outage(q: dict) -> bool:
+    """This agent was stopped because OpenSearch couldn't be reached, or answered with a server error."""
+    return bool(re.match(r"ConnectionError|ConnectionTimeout|TransportError: TransportError\(5\d\d", (q.get("fault") or {}).get("error", "")))
 
 
 def announce(case: str, person: str, text: str) -> None:
@@ -353,6 +359,6 @@ def keep_run(case: str, me: str, run: dict) -> str:
 
 def get_run(case: str, run_id: str) -> dict:
     path = ROOT / case / "runs" / f"{run_id}.json"
-    if not run_id.startswith("R-") or not run_id[2:].isalnum() or not path.exists():
+    if not re.fullmatch(r"R-[0-9a-f]{8}", run_id) or not path.exists():
         raise Refused(f"No run {run_id!r} on this case.")
     return json.loads(path.read_text())

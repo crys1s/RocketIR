@@ -677,7 +677,7 @@ class T(unittest.TestCase):
             new = sorted((D / f"reports/{FLEET}").iterdir(), key=lambda p: p.stat().st_mtime)[::-1]
             return openpyxl.load_workbook(next(p for p in new if p.suffix == ".xlsx")), "\n".join(x.text for x in docx.Document(next(p for p in new if p.suffix == ".docx")).element.body.iter() if x.tag.endswith("}t") and x.text)
         with self.assertRaisesRegex(SystemExit, "3 item.s. still open"): make()
-        log = [json.loads(x) for x in (D / f"audit/{FLEET}/mcp.jsonl").read_text().splitlines()]; made = next(x for x in log if x.get("tool") == "record_finding" and x["event"] == "asked")
+        log = server.records.read_lines(D / f"audit/{FLEET}/mcp.jsonl"); made = next(x for x in log if x.get("tool") == "record_finding" and x["event"] == "asked")
         (D / "audit/sift").mkdir(exist_ok=True)
         (D / "audit/sift/u.log").write_text("".join("2026 10.0.0.1 <133>x rir-agent: " + json.dumps({"event": "PreToolUse", "case": FLEET, "agent": "rae", "session": s, "at": f"2026-12-26T10:0{n}:00+00:00", "tool": "mcp__rocketir__record_finding",
             "args_sha256": made["args_sha256"], "model": "claude-opus-5-6", "effort": "high", "limit_usd": 25, "run": {"claude-opus-5-6": {"replies": n, "tokens": [n, 0, 0, 1000 * n, 50], "usd": n / 4}}}) + "\n" for s, n in (("s1", 1), ("s1", 3), ("s2", 2))))
@@ -761,9 +761,117 @@ class T(unittest.TestCase):
         nfs = (D / "nfs").read_text(); self.assertIn(f"{D}/evidence/{LAB} 127.0.0.1(ro,root_squash,subtree_check)\n", nfs)
         run("shut-off", GONE); self.assertNotIn(GONE, (D / "nfs").read_text())
 
+    def test_odd_characters_and_half_written_entries(self):
+        tok, _ = keys(name="odd"); self.addCleanup(run, "shut-off", LAB, "odd")
+        odd = "Who made inv\u2028oi\u0085ce.exe on this host?"
+        lead = self.call("open_lead", tok, question=odd, why="The name is copied from evidence")
+        self.assertIn(odd, [x["question"] for x in self.call("list_leads", tok)["leads"]])
+        self.assertIn("hosts", self.call("case_status", tok)); self.assertEqual(lead["status"], "saved")
+        path = D / "half.jsonl"
+        for tail in (b'{"a": "x', '{"a": "\u20ac'.encode()[:-1]):                              # cut inside a character too
+            path.write_bytes(b'{"a": 1}\n' + tail); self.assertEqual(server.records.read_lines(path), [{"a": 1}])
+        path.write_bytes(b'{"a": 1}\n{"a": 2}'); self.assertEqual(len(server.records.read_lines(path)), 2)       # whole, with no line end yet
+        path.write_bytes(b'{"a": \n{"a": 2}\n')
+        with self.assertRaises(ValueError): server.records.read_lines(path)                     # damage further up is never hidden
+        path.unlink(); case, stop = "ir-2020-0009", threading.Event()
+        def write():
+            for n in range(150): server.board.add(case, "leads", {"n": n, "text": "\u20ac" * 20000})
+            stop.set()
+        threading.Thread(target=write).start(); seen = 0
+        while not stop.is_set():
+            rows = server.records.lines(case, "leads"); self.assertEqual([x["n"] for x in rows], list(range(len(rows)))); self.assertGreaterEqual(len(rows), seen); seen = len(rows)
+        self.assertEqual(len(server.records.lines(case, "leads")), 150)
+
+    def test_unknown_arguments_are_refused(self):
+        everything = self.call("logons")["total"]; self.assertGreater(everything, 0)
+        for tool, a in (("logons", {"host": "DC01.E01"}), ("search_events", {"event_id": 4625}), ("case_status", {"x": 1})):
+            r = self.call(tool, **a); self.assertEqual(r["status"], "REJECTED"); self.assertIn(f"{tool} has no argument '{next(iter(a))}'", r["text"])
+        self.assertIn("image", self.call("logons", host="x")["text"])
+        r = self.call("try_log_format", file="logs/fw01.log", format={"kind": "text", "log_type": "firewall", "explanation": "One line for each event, as text", "timezon": "UTC"})
+        self.assertEqual(r["status"], "REJECTED"); self.assertIn("timezon", r["text"])
+        log = server.records.read_lines(D / f"audit/{LAB}/mcp.jsonl"); call = next(x["call"] for x in reversed(log) if x.get("tool") == "logons" and x["args"] == {"host": "x"})
+        self.assertEqual([x["outcome"] for x in log if x.get("call") == call and x["event"] == "done"], ["rejected"])        # refused, and on record
+
+    def test_costly_patterns_are_refused(self):
+        ask = lambda q: self.call("run_query", why="testing the limits", query=q)
+        for q in ({"wildcard": {"proc_cmd": {"value": "*" * 101}}}, {"wildcard": {"proc_cmd": {"wildcard": "*" * 101}}}, {"wildcard": {"proc_cmd": "a" * 1001}}, {"regexp": {"proc_name": ".*" * 101}},
+                  {"bool": {"should": [{"wildcard": {"proc_cmd": "*a*" * 10}} for _ in range(6)]}}):
+            self.assertEqual(ask(q)["status"], "bad_query", str(q)[:80])
+        self.assertEqual(ask({"wildcard": {"proc_cmd": "*certutil*"}})["status"], "ok")
+        r = self.call("process_executions", command_contains="a" * 1001); self.assertEqual(r["status"], "refused"); self.assertIn("1000", r["notes"][0])
+        self.assertEqual(self.call("process_executions", command_contains="A" * 1000)["status"], "ok")
+
+    def test_one_agent_searches_a_few_at_a_time(self):
+        now, most, hold = 0, 0, threading.Lock(); real = server.client
+        def slow():
+            nonlocal now, most
+            with hold: now += 1; most = max(most, now)
+            time.sleep(0.05)
+            with hold: now -= 1
+            return real()
+        server.client = slow
+        try:
+            async def w(c, call): return await asyncio.gather(*(call("logons") for _ in range(16)))
+            self.assertEqual({r["status"] for r in self.go(w)}, {"ok"})
+        finally: server.client = real
+        self.assertTrue(1 < most <= server.SEARCHES_AT_ONCE, most)
+
+    def test_only_one_start_waits(self):
+        toks = [token(LAB, f"st{n}") for n in range(6)]
+        for n in range(6): self.addCleanup(run, "shut-off", LAB, f"st{n}")
+        async def one(t): return await session(t, lambda c, call: call("start_case", triggered_by="An alert " * 200))
+        async def every(): return await asyncio.gather(*map(one, toks))
+        got = sorted(r["status"] for r in asyncio.run(every()))
+        for q in self.web("/decisions", self.key)[1]["questions"]:
+            if q.get("start"): self.web("/answers", self.key, {"id": q["id"], "ok": False, "text": "Only a test"})
+        self.assertEqual(got, ["refused"] * 5 + ["waiting"])
+
+    def test_a_cut_short_entry_is_marked_and_skipped(self):
+        path = D / "cut.jsonl"; add, read = server.records.append, server.records.read_lines
+        add(path, {"a": 1}); path.write_bytes(path.read_bytes() + b'{"a": "ha'); add(path, {"a": 2}); add(path, {"a": 3})
+        self.assertEqual(read(path), [{"a": 1}, {"a": 2}, {"a": 3}]); self.assertIn(b'{"a": "ha\n{"cut_off"', path.read_bytes())       # kept for the record
+        path.write_bytes(b'{"a": 1}'); add(path, {"a": 2}); self.assertEqual(path.read_bytes(), b'{"a": 1}\n{"a": 2}\n')
+        path.write_bytes(b'{"a": 1}\n{"a": "ha\n' + server.records.CUT_OFF + b'\n{"a": 2}\n{"a": "\xe2\x80\xa8"}\n{"a'); self.assertEqual([r["a"] for r in loader.entries(path)], [1, 2, "\u2028"])
+        path.unlink(); self.call("case_status"); log = D / f"audit/{LAB}/mcp.jsonl"; log.write_bytes(log.read_bytes() + b'{"at": "2026')
+        self.assertEqual(self.call("list_findings")["status"], "ok"); self.assertEqual(self.finding(refs=[self.call("logons")["rows"][0]["ref"]])["status"], "saved")
+
+    def test_mistakes_do_not_stop_an_agent(self):
+        tok, _ = keys(name="typo"); self.addCleanup(run, "shut-off", LAB, "typo")
+        real = server.client
+        class Refuses:
+            def search(self, **k): raise server.RequestError(400, "search_phase_execution_exception", {"error": {"root_cause": [{"reason": "'999.1.1.1' is not an IP string literal."}]}})
+        server.client = Refuses
+        try: got = [self.call("logons", tok, src_ip="999.1.1.1"), self.call("search_events", tok, start="tomorrow"), self.call("get_record", tok, ref="x")]
+        finally: server.client = real
+        got += [self.call("timeline_around", tok, at="noon", image="DC01.E01"), self.call("get_run", tok, id="R-" + "a" * 5000)]
+        self.assertEqual({r["status"] for r in got}, {"refused"}); self.assertIn("not an IP", got[0]["notes"][0])
+        self.assertEqual(self.call("logons", tok)["status"], "ok")
+
+    def test_one_answer_ends_an_outage(self):
+        (a, k), (b, _), (c, _) = keys(name="outa"), keys(name="outb"), keys(name="outc")
+        stub.down = True; [self.call("logons", t) for t in (a, b)]; stub.down = False
+        self.call("ask_investigator", c, question="icat has failed on one image", why_unsure="icat: cannot read the file system", failed_tool="icat")
+        self.assertEqual([self.call("logons", t)["status"] for t in (a, b, c)], ["paused"] * 3)
+        q = next(q for q in self.web("/decisions", k)[1]["questions"] if q["agent"] == "outa"); self.web("/answers", k, {"id": q["id"], "ok": True, "text": "Restarted"})
+        self.assertEqual([self.call("logons", t)["status"] for t in (a, b, c)], ["ok", "ok", "paused"])             # another fault stays
+        for n in ("outa", "outb", "outc"): run("shut-off", LAB, n)
+
+    def test_front_door(self):
+        url = f"https://localhost:{PORT}"; k = dict(verify=ssl.create_default_context(cafile=str(D / "c"))); me = {"Authorization": f"Bearer {self.key}"}
+        self.assertEqual(httpx.get(url + "/health", **k).text, "ok")
+        self.assertEqual(httpx.get(url + "/decisions", headers={**me, "Host": "evil.example"}, **k).status_code, 421)
+        self.assertEqual(httpx.get(url + "/decisions", headers={**me, "Origin": "https://evil.example"}, **k).status_code, 403)
+        late = token(LAB, "late2", "--hours", "-1")
+        for t in ("made-up", late, self.key): self.status({"Authorization": f"Bearer {t}"})
+        log = (D / "audit/refused-sign-ins.jsonl").read_text(); why = [json.loads(x)["why"] for x in log.split("\n") if x]
+        self.assertTrue({"unknown token", "expired", "wrong kind of token"} <= set(why)); self.assertNotIn(late, log); self.assertNotIn(self.key, log)
+        for name in ("mcp/tls/mcp.crt", "ca.crt"):
+            (D / "secrets" / name).parent.mkdir(exist_ok=True); shutil.copy(D / "c", D / "secrets" / name)
+        out = run("health", ok=False); self.assertIn("ends in 1 days", out); self.assertIn("Refused sign-ins", out); self.assertIn("Needs attention", out)
+
     def test_crosscheck(self):
         t = token(OTHER, "cass"); self.call("logons", t, user="rival"); self.call("case_status", t)
-        rows = [json.loads(x) for x in (D / f"audit/{OTHER}/mcp.jsonl").read_text().splitlines()]
+        rows = server.records.read_lines(D / f"audit/{OTHER}/mcp.jsonl")
         (D / "audit/sift").mkdir(exist_ok=True)
         entry = lambda r, who=None: "2026 10.0.0.1 <133>Dec 25 sift rir-agent: " + json.dumps({"event": "PreToolUse", "case": OTHER, "agent": r["agent"], "tool": "mcp__rocketir__" + r["tool"], "args_sha256": r["args_sha256"], "at": "2026", "input": "", "subagent": who}) + "\n"
         asked = [r for r in rows if r["event"] == "asked"]
@@ -777,7 +885,7 @@ class T(unittest.TestCase):
 
     def test_audit(self):
         self.call("logons", image="DC01.E01", logon_type=99); self.call("delete_everything")
-        log = [json.loads(x) for x in (D / f"audit/{LAB}/mcp.jsonl").read_text().splitlines()]
+        log = server.records.read_lines(D / f"audit/{LAB}/mcp.jsonl")
         for tool in ("logons", "delete_everything"):
             asked = [x for x in log if x.get("tool") == tool][-1]
             done = [x for x in log if x.get("call") == asked["call"] and x["event"] == "done"][0]

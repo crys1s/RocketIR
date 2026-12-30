@@ -307,6 +307,86 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Fix:** `ownquery.py` refuses to count or sort by them. It suggests `filters` with a term query for each value, or `export_dataset`.
 - **Test:** `test_own_queries`, and `check`
 
+### RIR-087 One unusual character could lock up a case (high)
+
+- **Seen:** after a lead containing U+2028 was saved, `list_leads` and `case_status` failed on every call.
+- **Cause:** board files were written with the character as it is and read with `splitlines()`, which also breaks there. The loader read its requests the same way, so one such request would have stopped every later load.
+- **Risk:** an attacker can put the character in a file name, and an agent copies it into the board.
+- **Fix:** `records.read_lines()` and `loader.entries()` split only on `\n`. `records.append()` writes such characters escaped. Files already written this way can be read again.
+- **Test:** `test_odd_characters_and_half_written_entries`
+
+### RIR-088 Long wildcard searches could crash OpenSearch (high)
+
+- **Seen:** 16 `run_query` calls with a 5,000-star wildcard ran a 1 GB heap out of memory. OpenSearch restarted, and agents on another case were paused.
+- **Fix:** at most 1,000 characters in a pattern and 100 wildcards in a query. Each agent runs at most 4 searches at once; the rest wait their turn.
+- **Checked on:** 64 of the heaviest queries still allowed, sent together by 8 agents for 15 seconds. No crash.
+- **Remaining limit:** another case's search took up to 6.7 seconds during that. See RIR-099.
+- **Test:** `test_costly_patterns_are_refused`, `test_one_agent_searches_a_few_at_a_time`
+
+### RIR-089 A misspelled filter was ignored (high)
+
+- **Seen:** `logons {"host": "WS-07.plaso"}` returned the sign-ins of every host, with status `ok`.
+- **Cause:** the MCP library drops arguments it doesn't know.
+- **Risk:** an agent believes it searched one host.
+- **Fix:** `check_call` in `server.py` refuses them, lists the right names, and the refusal is in the audit log. Objects inside arguments, such as a log format or a claim, are checked too.
+- **Test:** `test_unknown_arguments_are_refused`
+
+### RIR-090 Start requests at the same moment collided (high)
+
+- **Seen:** of eight `start_case` calls sent together, six were left waiting and one failed on half-written JSON.
+- **Fix:** `start_case` and `ask_approval` check and write under one lock. Readers leave out an entry that is still being written.
+- **Test:** `test_only_one_start_waits`, `test_odd_characters_and_half_written_entries`
+
+### RIR-091 Half an entry in a log blocked new findings (medium)
+
+- **Seen:** with half a line at the end of `mcp.jsonl`, as a full disk or power cut leaves, `record_finding` failed until someone repaired the file.
+- **Fix:** the next write closes that line and marks it as cut short. The half entry stays as it was. `case.py health` reports it. Any other damage still raises an error.
+- **Test:** `test_a_cut_short_entry_is_marked_and_skipped`
+
+### RIR-092 Ordinary mistakes paused an agent (medium)
+
+- **Seen:** a bad IP address, a date such as `tomorrow`, a huge event ID or an overlong run id counted as a broken tool, and the agent waited for a person.
+- **Fix:** a value OpenSearch refuses gives `refused`, with the reason. Connection and server errors still pause.
+- **Test:** `test_mistakes_do_not_stop_an_agent`
+
+### RIR-093 After an outage, every agent had to be released by hand (medium)
+
+- **Fix:** saying one is fixed releases every agent on the case that a connection or server error stopped. Other broken tools stay paused.
+- **Remaining limit:** each case needs its own answer.
+- **Test:** `test_one_answer_ends_an_outage`
+
+### RIR-094 The investigator's routes didn't check the host name (low)
+
+- **Seen:** `/decisions`, `/answers` and `/texts` accepted a wrong Host or Origin header. A valid key was still needed.
+- **Fix:** `policy.Gate` checks every route.
+- **Test:** `test_front_door`
+
+### RIR-095 Refused sign-ins weren't kept (low)
+
+- **Seen:** they were only in the container's own log, which is lost when the container is made again.
+- **Fix:** `/srv/rir/audit/refused-sign-ins.jsonl` holds the time, machine, route and reason, never the token. At most 1,000 an hour are written.
+- **Test:** `test_front_door`
+
+### RIR-096 The server's certificate couldn't be renewed (medium)
+
+- **Seen in the code:** it lasts 397 days. Running setup again kept the old one, so every agent would have lost the server on the same day. Deleting it made a new CA as well, which every agent machine would have needed.
+- **Fix:** `setup-host.sh` renews it in its last 60 days with the same CA. A new CA lasts 10 years. `case.py health` warns 60 days ahead.
+- **Remaining limit:** a CA made before this fix lasts 825 days.
+- **Test:** none. Checked by running those lines of the script with a certificate that had 30 days left
+
+### RIR-097 The server kept one reusable connection to OpenSearch (low)
+
+- **Seen:** 923 "connection pool is full" warnings during the load test.
+- **Fix:** it keeps up to 20.
+- **Test:** none
+
+### RIR-023 The case board slowed with size (medium)
+
+- **Seen:** 1.8 seconds a read at 500 decided findings, about 2 minutes at 3,000.
+- **Cause:** every decided finding was checked by reading the whole file again. The investigator's list also ran where it held up every agent.
+- **Fix:** the file is read once: 0.06 seconds at 500, 0.42 at 3,000. The list runs in its own thread.
+- **Test:** none
+
 ## Open
 
 **Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
@@ -329,6 +409,16 @@ Large functions are split when their stage is built. The rest waits.
 | Issue | Severity | Problem | Planned fix |
 |---|---|---|---|
 
+### From the MCP stress test and architecture review, 29 December 2026
+
+Order of work and reasons: [next-steps.md](next-steps.md).
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-098 | low | A request that is started and never finished is held open. 200 of them were still open after 17 seconds, without slowing others | A time limit on unfinished requests |
+| RIR-099 | medium | The MCP server is one process and tops out at about 50 calls a second. Locks and counters live in its memory, so a second copy can't run beside it. All cases share one OpenSearch | Keep the board in a database, then run several workers; a fair share per case |
+| RIR-100 | high | `install-base.sh` was tested on clean systems, but `setup-sift.sh` has never run on a plain Ubuntu or Debian VM. The firewall, hooks and log shipping there are unproven | An automatic test that builds a VM and checks each guard |
+
 ### From testing the cloud work, 27 December 2026
 
 | Issue | Severity | Problem | Planned fix |
@@ -341,7 +431,7 @@ Large functions are split when their stage is built. The rest waits.
 | RIR-077 | medium | Attacker text reaches the model as written, including right-to-left marks, zero-width characters and terminal codes (`try_log_format`, `cloud_activity`, `search_events`). Answers carry no label saying which text came from evidence. Only the written instructions warn about it | Escape those characters and label evidence text in every answer |
 | RIR-078 | low | `try_log_format` returns about 15 KB for 5 accounts in 40 regions | Shorten the lists |
 | RIR-079 | medium | `loader.cloud`, `report`, `follow` and `evidence_list` have 48 to 78 branches each. (`automation` was split up with RIR-070.) Four agent hooks have no unit test. Line coverage is 83%. About 100 type complaints | Split the large functions; test the hooks |
-| RIR-080 | medium | No version tags, releases, update path or SECURITY.md. No health check on the MCP server and no metrics | Tag releases, write an update command and a security policy, add a health check |
+| RIR-080 | medium | No version tags, releases, update path or SECURITY.md. No metrics. The MCP server has a health check since 29 December 2026 | Tag releases, write an update command and a security policy |
 | RIR-081 | medium | At approval, nothing grades how well a finding traces to its records, and a finding based on an empty search isn't tied to what was loaded. Valhuntir 0.6.7 does both | Show a grade in `rir-ok`; store the evidence each empty search covered |
 
 ### From the code review, 25 December 2026
@@ -360,7 +450,6 @@ Large functions are split when their stage is built. The rest waits.
 | RIR-019 | high | Opus 5.6 and Sonnet 5.6 each found 38 of 38 facts on three made-up cases, through the MCP server's tools | One public disk image with a published answer, through the whole stack |
 | RIR-021 | medium | Compaction at 400,000 tokens may be too late for good recall | Test 150,000 to 200,000 with `--compact-at` |
 | RIR-022 | medium | The skeptic runs on the same model as the agent, so it may share its mistakes | Allow a different model |
-| RIR-023 | medium | The case board slows with size: 1.8 seconds a read at 500 decided findings, about 2 minutes at 3,000 | Index the board |
 
 ### From the lab test, 26 December 2026
 

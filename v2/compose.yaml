@@ -145,6 +145,11 @@ services:
       - ${RIR_DATA}/findings:/findings
       - ${RIR_DATA}/audit:/audit
     ports: ["${RIR_LAB_IP}:8443:8443"]
+    healthcheck:                                         # a server that hangs still accepts a connection, but doesn't answer
+      test: ["CMD", "python", "-c", "import http.client,ssl; c=http.client.HTTPSConnection('localhost',8443,timeout=5,context=ssl._create_unverified_context()); c.request('GET','/health'); assert c.getresponse().status==200"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
     networks: [data, lab]
     depends_on: {accounts: {condition: service_completed_successfully}}
 

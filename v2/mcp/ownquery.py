@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from pathlib import Path
 
 here = Path(__file__).parent
@@ -16,6 +17,7 @@ EXACT_CASE = sorted(k for k, v in json.loads(_file.read_text())["mappings"]["pro
                     if k in FIELDS and v["type"] == "keyword" and not v.get("normalizer"))
 
 MAX_CLAUSES, MAX_DEPTH, MAX_VALUES, MAX_BUCKETS = 200, 12, 1000, 200
+MAX_PATTERN, MAX_STARS = 1000, 100               # each * and ? costs OpenSearch memory; a few thousand can crash it
 RANGE = {"gt", "gte", "lt", "lte", "format", "time_zone", "boost"}
 # Query types that name one field, with the options each may carry.
 ONE_FIELD = {
@@ -49,7 +51,7 @@ class BadQuery(Exception):
 
 class Check:
     def __init__(self):
-        self.clauses, self.channels = 0, set()
+        self.clauses, self.stars, self.channels = 0, 0, set()
 
     def field(self, name) -> str:
         if not isinstance(name, str):
@@ -122,11 +124,19 @@ class Check:
                 self.options(kind, v, ONE_FIELD[kind])
             elif kind == "range" or isinstance(v, list):
                 raise BadQuery(f"{kind} on {f} has the wrong kind of value")
+            if kind in ("wildcard", "regexp"):
+                self.pattern(kind, [v[k] for k in ("value", "wildcard") if k in v] if isinstance(v, dict) else [v])
             if kind == "term":
                 self.note(f, [v.get("value") if isinstance(v, dict) else v])
             return {kind: {self.field(f): v}}
         raise BadQuery(f"Query type {kind!r} isn't available. Use: bool, match_all, exists, ids, terms, multi_match, constant_score, "
                        + ", ".join(ONE_FIELD) + ".")
+
+    def pattern(self, kind, given) -> None:
+        for v in map(str, given):
+            self.stars += len(re.findall(r"[*?+{]", v))
+            if len(v) > MAX_PATTERN or self.stars > MAX_STARS:
+                raise BadQuery(f"{kind}: at most {MAX_PATTERN} characters in a pattern, and {MAX_STARS} wildcards in the whole query. Search for the most unusual part of the text.")
 
     def values(self, where, v) -> list:
         if not isinstance(v, list) or not v or any(isinstance(x, (dict, list)) for x in v):

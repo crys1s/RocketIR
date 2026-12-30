@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 folder, truth = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
-rows = lambda n: [json.loads(x) for x in (folder / f"{n}.jsonl").read_text().splitlines()] if (folder / f"{n}.jsonl").exists() else []
+rows = lambda n: [json.loads(x) for x in (folder / f"{n}.jsonl").read_text().split("\n") if x] if (folder / f"{n}.jsonl").exists() else []
 newest = {f["id"]: f for f in rows("findings")}
 logged = {d["id"] for d in rows("decisions") if d["decision"] == "LOGGED"}
 words = lambda f: json.dumps([f["title"], f["claims"], f["interpretation"], f.get("unsure_about"), f.get("timeline"), f.get("iocs")], ensure_ascii=False)

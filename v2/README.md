@@ -41,6 +41,10 @@ sudo docker compose run --rm check       # must print only "ok" lines
 Updating an older copy? Run `sudo host/setup-host.sh` again for the new folders, rebuild with `sudo docker compose up -d --build`, and run
 `setup-sift.sh` again on each SIFT VM.
 
+**Check it daily.** `sudo host/case.py health` looks at disk space, certificates, damaged records and refused sign-ins, and ends with exit
+code 1 if something needs you. The server's certificate lasts 397 days: in its last 60, run `sudo host/setup-host.sh --lab-ip <the same IP>`
+again to renew it, then `sudo docker compose restart mcp`. Agent machines need no change.
+
 ## 2. SIFT VM
 
 SIFT is optional. A plain Ubuntu 22.04+ or Debian 12+ VM works too: add forensic tools with `apt` as a case needs them. This guide says
@@ -523,7 +527,7 @@ Most were found in a review of the code on 25 December 2026. Everything listed h
 - An agent that starts a second copy of Claude Code from its shell isn't counted towards the spending limit.
 - Compaction at 400,000 tokens may be too late for good recall. Try 150,000 to 200,000 with `--compact-at`.
 - The skeptic runs on the same model as the agent.
-- The case board slows down with size: a read took 0.02 seconds with 50 decided findings, 1.8 with 500, about 2 minutes with 3,000.
+- The MCP server handles about 50 calls a second in all, and a second copy can't run beside it.
 
 ## The lab: cases with a known answer
 

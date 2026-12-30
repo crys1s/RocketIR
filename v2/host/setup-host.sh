@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepare the container host. Run once as root:
 #   host/setup-host.sh --lab-ip 10.0.20.10 [--data /srv/rir] [--mcp-name mcp.rir.lab]
+# The server's certificate lasts 397 days. Run this again in its last 60 days to renew it. The lab CA stays, so agent machines need no change.
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")/.."
@@ -40,9 +41,10 @@ ENV
 fi
 
 tls=$data/secrets/mcp/tls
-if [ ! -f "$tls/mcp.crt" ]; then
+if ! openssl x509 -checkend $((60 * 86400)) -noout -in "$tls/mcp.crt" >/dev/null 2>&1; then
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  openssl req -x509 -newkey rsa:3072 -nodes -days 825 -subj "/CN=RocketIR lab CA" \
+  [ -f "$tls/mcp.crt" ] && renewed=yes || renewed=no
+  [ -f "$data/secrets/ca.key" ] || openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=RocketIR lab CA" \
     -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -keyout "$data/secrets/ca.key" -out "$data/secrets/ca.crt" 2>/dev/null
   openssl req -newkey rsa:3072 -nodes -subj "/CN=$name" -keyout "$tls/mcp.key" -out "$tmp/mcp.csr" 2>/dev/null
@@ -51,6 +53,7 @@ if [ ! -f "$tls/mcp.crt" ]; then
     -days 397 -extfile "$tmp/ext" -out "$tls/mcp.crt" 2>/dev/null
   chown root:$uid "$tls/mcp.key"; chmod 640 "$tls/mcp.key"; chmod 600 "$data/secrets/ca.key"
   echo "Made a TLS certificate for $name"
+  [ $renewed = no ] || echo "Now restart the server: sudo docker compose restart mcp"
 fi
 [ -f "$data/secrets/mcp/tokens.json" ] || echo '{}' > "$data/secrets/mcp/tokens.json"
 chown root:$uid "$data/secrets/mcp/tokens.json"; chmod 640 "$data/secrets/mcp/tokens.json"

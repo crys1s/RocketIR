@@ -1,17 +1,60 @@
 """Read a case's shared records. Used by the MCP server and by the report builder, so both see the same state."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 
 ROOT = Path(os.environ.get("RIR_FINDINGS", "/findings"))
+CUT_OFF = b'{"cut_off": "The line above was cut short. Its entry was never finished."}'
+
+
+def read_lines(path: Path) -> list[dict]:
+    """Every entry of a JSONL file. Only \\n ends an entry: splitlines() also breaks at characters such as U+2028, which evidence can contain.
+    The end of the file may be an entry another thread or program is still writing. It is left out until it is whole."""
+    if not path.exists():
+        return []
+    *whole, last = path.read_bytes().split(b"\n")
+    rows = []
+    for n, x in enumerate(whole):
+        if x == CUT_OFF:
+            continue
+        try:
+            rows.append(json.loads(x))
+        except ValueError:
+            if whole[n + 1:n + 2] != [CUT_OFF]:      # any other damage is never hidden
+                raise
+    try:
+        return rows + ([json.loads(last)] if last else [])
+    except ValueError:
+        return rows
+
+
+def append(path: Path, entry: dict) -> dict:
+    """Add one entry to a JSONL file. If a full disk or a power cut left half an entry there, close that line and mark it, so the rest stays readable."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry, default=str).encode() + b"\n"
+    with open(path, "ab+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)                # case.py on the host adds to some of these files too
+        if size := f.seek(0, os.SEEK_END):
+            f.seek(size - 1)
+            if f.read(1) != b"\n":
+                f.seek(max(0, size - 8_000_000))
+                try:
+                    json.loads(f.read().rsplit(b"\n", 1)[-1])
+                    line = b"\n" + line
+                except ValueError:
+                    line = b"\n" + CUT_OFF + b"\n" + line
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+    return entry
 
 
 def lines(case: str, name: str) -> list[dict]:
-    path = ROOT / case / f"{name}.jsonl"
-    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return read_lines(ROOT / case / f"{name}.jsonl")
 
 
 def approved_text(case: str, kind: str) -> dict | None:
@@ -140,7 +183,7 @@ def runs(rows: list[dict]) -> list[dict]:
 def written_by(audit: Path, case: str, rows: list[dict], finding: dict) -> str:
     """The model that wrote this version of a finding: the machine's log and the server's log hold the same call."""
     path = audit / case / "mcp.jsonl"
-    call = next((x for x in map(json.loads, path.read_text().splitlines()) if x.get("call") == finding.get("call") and x.get("event") == "asked"), None) if path.exists() else None
+    call = next((x for x in read_lines(path) if x.get("call") == finding.get("call") and x.get("event") == "asked"), None)
     if call:
         for r in rows:
             if r.get("model") and r["agent"] == call["agent"] and r["args_sha256"] == call["args_sha256"] and r["tool"].endswith("__" + call["tool"]):
@@ -155,15 +198,19 @@ def original(case: str, ref: str) -> dict:
 
 
 def fingerprint(case: str, finding_id: str) -> str:
-    last = [f for f in lines(case, "findings") if f["id"] == finding_id][-1]
-    return hashlib.sha256(json.dumps(last, sort_keys=True).encode()).hexdigest()
+    return hash_of([f for f in lines(case, "findings") if f["id"] == finding_id][-1])
+
+
+def hash_of(finding: dict) -> str:
+    return hashlib.sha256(json.dumps(finding, sort_keys=True).encode()).hexdigest()
 
 
 # DRAFT → ASKED (the agent asked its investigator) → LOGGED or DECLINED (a person decided)
 def findings(case: str) -> list[dict]:
     """The newest version of each finding, with its reviews, challenge and state."""
     out: dict[str, dict] = {}
-    for f in lines(case, "findings"):
+    newest = {f["id"]: f for f in lines(case, "findings")}
+    for f in newest.values():
         out[f["id"]] = {**f, "reviews": [], "approvals": [], "challenge": None, "state": "DRAFT", "decided_by": None, "reason": "", "changed_since": False}
     answered = {a["id"]: a for a in lines(case, "answers")}
     for q in lines(case, "questions"):                          # big conclusions a person agreed to, for exactly this version
@@ -182,5 +229,5 @@ def findings(case: str) -> list[dict]:
     for d in lines(case, "decisions"):
         if d["id"] in out:
             out[d["id"]].update(state=d["decision"], decided_by=d["by"], decided_at=d["at"], reason=d["reason"],
-                                changed_since=fingerprint(case, d["id"]) != d["finding_sha256"])
+                                changed_since=hash_of(newest[d["id"]]) != d["finding_sha256"])
     return list(out.values())

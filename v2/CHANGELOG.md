@@ -7,6 +7,31 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 29 December 2026: fixes from the MCP stress test
+
+The test and its results: [mcp-test-report-2026-12-29.md](mcp-test-report-2026-12-29.md). What comes next: [next-steps.md](next-steps.md).
+
+**Fixed**
+
+- Text with an unusual line-break character no longer locks up a case or stops log loading (RIR-087).
+- Wildcard searches have a size limit, and each agent runs at most 4 searches at once, so one agent can't crash OpenSearch (RIR-088).
+- An argument a tool doesn't know is refused, with the right names, instead of ignored (RIR-089).
+- Start requests and approvals made at the same moment no longer collide, and files are never read half-written (RIR-090).
+- An entry cut short by a full disk or a power cut is marked and skipped, and the case goes on (RIR-091).
+- A wrong value, such as a date that isn't one, is a mistake to correct. It no longer pauses the agent (RIR-092).
+- One answer in `rir-ok` releases every agent that the same OpenSearch outage stopped (RIR-093).
+- Every route refuses a wrong host name or a browser (RIR-094).
+- `setup-host.sh` renews the server's certificate in its last 60 days and keeps the lab CA (RIR-096).
+- The case board stays fast: 3,000 decided findings read in 0.4 seconds, not 2 minutes (RIR-023).
+
+**Added**
+
+- `case.py health`: disk space, certificates, damaged records and refused sign-ins, with an exit code for a timer.
+- Refused sign-ins are logged in `/srv/rir/audit/refused-sign-ins.jsonl` (RIR-095).
+- A health check on the MCP container (part of RIR-080).
+
+**To update a running host:** `sudo docker compose up -d --build`. Existing cases need no change.
+
 ### 29 December 2026: a plain VM is enough for the agent
 
 - `sift/install-base.sh` installs the required packages and Claude Code on a plain Ubuntu 22.04+ or Debian 12+ VM. SIFT is now optional.

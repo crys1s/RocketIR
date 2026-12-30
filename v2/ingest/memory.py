@@ -62,7 +62,7 @@ def document(plugin: str, row: dict) -> dict:
 
 
 def read(path: Path) -> list[dict]:
-    return [r for line in path.read_text(errors="replace").splitlines() if line.strip() for r in rows(json.loads(line))]
+    return [r for line in path.read_text(errors="replace").split("\n") if line.strip() for r in rows(json.loads(line))]
 
 
 def notable(found: dict[str, list[dict]]) -> list[str]:

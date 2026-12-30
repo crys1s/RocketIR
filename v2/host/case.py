@@ -17,6 +17,7 @@
   case.py findings  <case>                               the case's findings, then drafts
   case.py usage <case>                                   model, tokens and cost of every run
   case.py checklist <case> [--skip ITEM --why "..." --by NAME]     questions and hosts still open
+  case.py health                                         disk, certificates, damaged records, refused sign-ins
   case.py crosscheck <case>                              compare the agents' logs with the server's
 """
 import argparse, collections, contextlib, fcntl, hashlib, json, os, re, secrets, shutil, subprocess, sys, time
@@ -28,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "ingest"), str(HERE.parent / "mcp")]
 sys.dont_write_bytecode = True
 import hostmap, records
+from records import read_lines as lines
 
 ENV = Path(__file__).resolve().parent.parent / ".env"
 CASE, NAME = r"ir-\d{4}-\d{4}", r"[a-z][a-z0-9]{0,15}"
@@ -54,10 +56,6 @@ def change(path: Path):
         yield value
         text = json.dumps(value, indent=1)
         f.seek(0); f.write(text); f.truncate()
-
-
-def lines(path: Path) -> list[dict]:
-    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
 
 def live(tokens: dict) -> dict:
@@ -276,8 +274,7 @@ def evidence(a):
 
 
 def write_custody(folder: Path, at: str, by: str, did: str) -> None:
-    with open(folder / "custody.jsonl", "a") as f:
-        f.write(json.dumps({"at": at, "by": by, "did": did}) + "\n")
+    records.append(folder / "custody.jsonl", {"at": at, "by": by, "did": did})
     os.chmod(folder / "custody.jsonl", 0o644)
 
 
@@ -287,8 +284,7 @@ def decide(case: str, by: str, entry: dict, tell: str) -> None:
     folder.mkdir(exist_ok=True)
     for name, e in (("texts", {**entry, "by": by, "written_by": by, "at": at}),
                     ("messages", {"id": f"M-{secrets.token_hex(4)}", "at": at, "from": f"investigator {by}", "to": "team", "text": tell, "refs": [], "about": None, "verified_person": True})):
-        with open(folder / f"{name}.jsonl", "a") as f:
-            f.write(json.dumps(e) + "\n")
+        records.append(folder / f"{name}.jsonl", e)
         if os.geteuid() == 0:                                       # the MCP server adds to these too
             for p in (folder, folder / f"{name}.jsonl"):
                 os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
@@ -324,8 +320,7 @@ def use_index(a):
 
     def send(mode, wait):
         folder.mkdir(exist_ok=True)
-        with open(folder / "formats.jsonl", "a") as f:
-            f.write(json.dumps({**request, "mode": mode, "approved_by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+        records.append(folder / "formats.jsonl", {**request, "mode": mode, "approved_by": a.by, "at": datetime.now(timezone.utc).isoformat()})
         if os.geteuid() == 0:
             for p in (folder, folder / "formats.jsonl"):
                 os.chown(p, (data_dir() / "findings").stat().st_uid, (data_dir() / "findings").stat().st_gid)
@@ -420,8 +415,7 @@ def checklist(a):
             sys.exit(f"No item {a.skip}" if not it else "Say who and why: --by NAME --why \"...\"")
         folder = records.ROOT / a.case
         folder.mkdir(exist_ok=True)
-        with open(folder / "closed.jsonl", "a") as f:
-            f.write(json.dumps({"kind": it["kind"], "text": it["text"], "result": "not_possible", "summary": a.why, "findings": [], "searches": [], "by": a.by, "at": datetime.now(timezone.utc).isoformat()}) + "\n")
+        records.append(folder / "closed.jsonl", {"kind": it["kind"], "text": it["text"], "result": "not_possible", "summary": a.why, "findings": [], "searches": [], "by": a.by, "at": datetime.now(timezone.utc).isoformat()})
         if os.geteuid() == 0:                                       # the MCP server adds to it too
             for p in (folder, folder / "closed.jsonl"):
                 os.chown(p, records.ROOT.stat().st_uid, records.ROOT.stat().st_gid)
@@ -429,6 +423,46 @@ def checklist(a):
         c = i["closed"]
         print(plain(f"{'closed' if c else 'OPEN  '}  {i['item']}" + (f": {i['text']}" if i["kind"] == "question" else "") + (f"\n          {c['result'].replace('_', ' ')}, by {c['by']}: {c['summary']}" if c else "")))
     return 1 if records.still_open(every()) else 0
+
+
+def health(a):
+    """What could stop work or lose evidence soon. Exit code 1 if anything needs attention, so a timer can run it."""
+    root, bad = data_dir(), []
+    disk = shutil.disk_usage(root)
+    free = disk.free / disk.total
+    print(f"Disk: {disk.free / 1e9:.0f} GB free, {free:.0%}")
+    if free < 0.15:
+        bad.append(f"Only {free:.0%} of the disk is free. OpenSearch stops placing data at 10% to 15%, and refuses writes at 5%.")
+    for what, crt in (("Server certificate", root / "secrets/mcp/tls/mcp.crt"), ("Lab CA", root / "secrets/ca.crt")):
+        p = subprocess.run(["openssl", "x509", "-enddate", "-noout", "-in", str(crt)], capture_output=True, text=True)
+        if p.returncode:
+            bad.append(f"{what}: can't read {crt}")
+            continue
+        end = datetime.strptime(p.stdout.strip().split("=", 1)[1], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
+        days = (end - datetime.now(timezone.utc)).days
+        print(f"{what}: {days} days left")
+        if days < 60:
+            bad.append(f"{what} ends in {days} days. " + ("Run host/setup-host.sh again." if "Server" in what else "Every agent machine will need a new one."))
+    for path in sorted([*root.glob("audit/ir-*/mcp.jsonl"), *root.glob("findings/ir-*/*.jsonl"), *root.glob("custody/ir-*/*.jsonl")]):
+        name = path.relative_to(root)
+        try:
+            lines(path)
+        except ValueError as e:
+            bad.append(f"{name} has a damaged line: {e}")
+        if n := path.read_bytes().count(records.CUT_OFF):
+            bad.append(f"{name}: {n} entr{'y was' if n == 1 else 'ies were'} cut short")
+    for path in sorted(root.glob("state/ir-*/logs.json")):
+        if any(v.get("status") == "loading" for v in load(path).values()) and time.time() - path.stat().st_mtime > 6 * 3600:
+            bad.append(f"{path.parent.name}: a log has been loading for over 6 hours with no news")
+    refused = root / "audit/refused-sign-ins.jsonl"
+    day = [r for r in lines(refused) if time.time() - datetime.fromisoformat(r["at"]).timestamp() < 86400]
+    print(f"Refused sign-ins, last 24 hours: {len(day)}")
+    for (machine, why), n in collections.Counter((r["machine"], r["why"]) for r in day).most_common(5):
+        print(f"  {machine}: {why}, {n}x")
+    for b in bad:
+        print(f"ATTENTION: {b}")
+    print("Needs attention" if bad else "All good")
+    return 1 if bad else 0
 
 
 def crosscheck(a):
@@ -458,6 +492,7 @@ def main() -> int:
     p = sub.add_parser("new"); p.add_argument("title"); p.add_argument("--by", required=True)
     p.add_argument("--about", default="", help="anything else you know so far, in your own words")
     p.add_argument("--local-only", action="store_true", help="only your own Ollama models may work on it"); p.set_defaults(run=new)
+    sub.add_parser("health").set_defaults(run=health)
     sub.add_parser("cases").set_defaults(run=lambda a: [print(f"{k}  {v['title']}{'  [local only]' if v['local_only'] else ''}") for k, v in load(data_dir() / "secrets/cases.json").items()])
     p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
     p.add_argument("--hours", type=float, default=72); p.set_defaults(run=agent)

@@ -1,9 +1,12 @@
 """RocketIR evidence server: read-only questions, dataset exports, draft findings."""
 from __future__ import annotations
 
+import asyncio
+import collections
 import fnmatch
 import functools
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -14,9 +17,10 @@ from typing import Annotated, Literal
 from mcp.server import MCPServer
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from opensearchpy import OpenSearch, RequestError, helpers
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 import artifacts
@@ -36,8 +40,27 @@ ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=F
 
 COMMON = ["@timestamp", "image", "host_reported", "source", "event_id", "channel", "record_id", "log_type", "line_no", "time_basis"]
 
+SEARCHES_AT_ONCE = 4                             # per agent, so one agent's slow queries can't take OpenSearch from the others
+accepts: dict[str, list[str]] = {}               # tool -> its argument names
+turns: dict[tuple, asyncio.Semaphore] = collections.defaultdict(lambda: asyncio.Semaphore(SEARCHES_AT_ONCE))
+
+
+async def check_call(ctx, call_next):
+    """Refuse an argument the tool doesn't have. Ignoring it would drop a filter, and the answer would cover more than the agent thinks."""
+    if ctx.method != "tools/call":
+        return await call_next(ctx)
+    name, given = (ctx.params or {}).get("name"), (ctx.params or {}).get("arguments")
+    if name in accepts and isinstance(given, dict) and (unknown := [k for k in given if k not in accepts[name]]):
+        text = f"Nothing was run. {name} has no argument {', '.join(repr(k[:60]) for k in unknown[:5])}. It takes: {', '.join(accepts[name]) or 'none'}."
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+    if name not in AFTER_GO_AHEAD:
+        return await call_next(ctx)
+    async with turns[caller()]:                  # waiting here holds no thread
+        return await call_next(ctx)
+
+
 mcp = MCPServer(
-    "rocketir", version="0.5.0b1", middleware=[policy.audit], token_verifier=policy.Tokens(),
+    "rocketir", version="0.5.0b1", middleware=[policy.audit, check_call], token_verifier=policy.Tokens(),
     auth=AuthSettings(issuer_url=policy.RESOURCE.rsplit("/", 1)[0], resource_server_url=policy.RESOURCE,
                       required_scopes=["case"]),
     instructions=(
@@ -67,6 +90,13 @@ def exact(e: Exception) -> str:
     return str(e) if isinstance(e, Broke) else re.sub(r"//[^/@\s]+@", "//", f"{type(e).__name__}: {e}")[:600]
 
 
+def broke(e: Exception) -> Exception:
+    """OpenSearch refusing a value, such as a date that isn't one, is a mistake to correct. Anything else stops the agent."""
+    if isinstance(e, RequestError):
+        return Refused(f"OpenSearch refused a value in this search: {why_refused(e)}. Nothing was searched. Correct it and try again.")
+    return e if isinstance(e, (Broke, Refused)) else Broke(exact(e))
+
+
 def whole(r: dict) -> None:
     if failed := r.get("_shards", {}).get("failed"):
         raise Broke(f"OpenSearch lost {failed} part(s) of the index: {json.dumps(r['_shards'].get('failures', 'no detail given'), default=str)[:300]}")
@@ -79,6 +109,8 @@ searches_since: dict[tuple, int] = {}
 def tool(hints, description=None):
     """Register a tool. A refusal comes back as an answer, and unread messages are announced on every answer."""
     def wrap(fn):
+        accepts[fn.__name__] = list(inspect.signature(fn).parameters)
+
         @functools.wraps(fn)
         def run(*a, **k):
             search = fn.__name__ in AFTER_GO_AHEAD
@@ -90,7 +122,7 @@ def tool(hints, description=None):
             try:
                 result = fn(*a, **k)
             except Refused as e:
-                return {"status": "refused", "note": str(e)}
+                return say("refused", str(e))
             except Exception as e:                                    # Broke, or anything nobody expected
                 e = exact(e)
                 q = board.fault(fn.__name__, e, policy.current_call.get())
@@ -116,8 +148,13 @@ def tool(hints, description=None):
     return wrap
 
 
+class Given(BaseModel):
+    """Something an agent fills in. A misspelled name is an error, not ignored."""
+    model_config = ConfigDict(extra="forbid")
+
+
 class Answer(BaseModel):
-    status: Literal["ok", "no_results", "not_collected", "not_ready", "search_failed", "paused"]
+    status: Literal["ok", "no_results", "not_collected", "not_ready", "search_failed", "paused", "refused"]
     audit_id: str | None = Field(None, description="Cite this id to show what you searched")
     total: int = Field(0, description="All matches, not just the rows shown")
     rows: list[dict] = []
@@ -139,7 +176,7 @@ def client() -> OpenSearch:
                              http_auth=(os.environ["OPENSEARCH_USER"], os.environ["OPENSEARCH_PASS"]),
                              verify_certs=os.environ.get("OPENSEARCH_VERIFY", "true") != "false",
                              ca_certs=os.environ.get("OPENSEARCH_CA") or None,
-                             ssl_show_warn=False, timeout=30, max_retries=1)
+                             ssl_show_warn=False, timeout=30, max_retries=1, pool_maxsize=20)
     return _client
 
 
@@ -158,6 +195,8 @@ def in_path(field: str, text: str) -> dict:
 
 
 def contains(field: str, text: str) -> dict:
+    if len(text) > ownquery.MAX_PATTERN:
+        raise Refused(f"At most {ownquery.MAX_PATTERN} characters of text to search for. Use the most unusual part of it.")
     return {"wildcard": {field: {"value": f"*{literal(text)}*", "case_insensitive": True}}}
 
 
@@ -206,7 +245,7 @@ def ask(filters: list[dict], fields: list[str], image=None, start=None, end=None
     except NotReady as e:
         return Answer(status=e.status, notes=[e.note])
     except Exception as e:
-        raise Broke(exact(e))
+        raise broke(e)
     rows, total = [tidy(h, COMMON + fields) for h in r["hits"]["hits"]], r["hits"]["total"]["value"]
     if total > len(rows):
         notes = [f"Showing {len(rows)} of {total}. Narrow it, or use export_dataset."] + notes
@@ -280,7 +319,7 @@ def describe_data(data_type: Annotated[str | None, Field(description="e.g. windo
         except NotReady as e:
             return Answer(status=e.status, notes=[e.note])
         except Exception as e:
-            raise Broke(exact(e))
+            raise broke(e)
     f = [{"term": {k: v}} for k, v in (("data_type", data_type), ("event_id", event_id)) if v is not None]
     return ask(f, ALL_FIELDS, image, limit=3)
 
@@ -464,7 +503,7 @@ def timeline_around(at: Annotated[str, Field(description="ISO 8601 UTC time")], 
     try:
         t = datetime.fromisoformat(at)
     except ValueError:
-        return Answer(status="search_failed", notes=["'at' is not an ISO 8601 time"])
+        return Answer(status="refused", notes=["'at' is not an ISO 8601 time"])
     t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
     d = timedelta(minutes=minutes)
     return ask([], ["data_type", "time_desc", "proc_name", "proc_cmd", "file_path", "key_path", "user", "rule_title", "message"],
@@ -480,7 +519,7 @@ def get_record(ref: str) -> dict:
     except NotReady as e:
         return {"status": e.status, "note": e.note}
     except Exception as e:
-        raise Broke(exact(e))
+        raise broke(e)
     hits = r["hits"]["hits"]
     if not hits:
         return {"status": "no_results", "note": "No record with that ref in this case."}
@@ -557,7 +596,7 @@ def run_query(why: Annotated[str, Field(min_length=5, max_length=500, descriptio
     except RequestError as e:
         return {"status": "bad_query", "note": f"OpenSearch refused it: {why_refused(e)}"}
     except Exception as e:
-        raise Broke(exact(e))
+        raise broke(e)
     whole(r)
     if r.get("timed_out"):
         return {"status": "search_failed", "note": "OpenSearch ran out of time and returned only part of the results. Narrow it by time, host or event_id."}
@@ -627,7 +666,7 @@ def rare_values(field: Annotated[GROUPS, Field(description="*_group fields have 
     except RequestError as e:
         return {"status": "bad_query", "note": f"OpenSearch refused it: {why_refused(e)}"}
     except Exception as e:
-        raise Broke(exact(e))
+        raise broke(e)
     odd = [x for x in found if x["key"] not in normal]
     if len(hosts) == 1:
         notes.insert(0, "Only one host is loaded, so 'rare' just means few records. " + ("" if base else "A clean image named BASELINE-... would help."))
@@ -668,7 +707,7 @@ def cloud_answer(work) -> dict:
     except NotReady as e:
         return {"status": e.status, "note": e.note}
     except Exception as e:
-        raise Broke(exact(e))
+        raise broke(e)
 
 
 Identity = Annotated[str | None, Field(description="A user, ARN, object ID, access key, token ID or session name")]
@@ -739,7 +778,7 @@ def automation_signs(image: Image = None, start: Start = None, end: End = None) 
 
 # ── logs in formats nobody planned for ───────────────────────────────────────
 
-class TimeRule(BaseModel):
+class TimeRule(Given):
     fields: Annotated[list[str], Field(min_length=1, max_length=5, description="Fields holding the time, joined with a space")]
     format: Annotated[str, Field(description="iso, epoch_s, epoch_ms, epoch_us, or strptime such as %b %d %H:%M:%S")]
     timezone: Annotated[str, Field(description="UTC, +05:30 or America/Chicago, only if something shows it. Otherwise unknown. Ignored when the time has its own offset.")]
@@ -749,7 +788,7 @@ class TimeRule(BaseModel):
 CLOUDS = ("cloudtrail", "azure", "gcp")
 
 
-class LogFormat(BaseModel):
+class LogFormat(Given):
     kind: Annotated[Literal["cloudtrail", "azure", "gcp", "apache", "w3c", "syslog", "jsonl", "json", "csv", "keyvalue", "regex", "text"], Field(
         description="cloudtrail: AWS CloudTrail. azure: Azure activity and resource logs, and Entra sign-in and audit logs. gcp: Google Cloud audit logs. For these three pass the folder, in any layout; no fields, time or pattern. apache: Apache or nginx access log, common or combined. w3c: IIS or anything with a #Fields line. Both need no fields, time or pattern. syslog: gives when, host, program, pid, text; needs time. keyvalue: a=b pairs. text: configs and notes, one record per line, no time")]
     log_type: Annotated[str, Field(min_length=3, max_length=80, description="What it is, e.g. fortigate traffic log")]
@@ -907,10 +946,11 @@ def ask_approval(decision: Annotated[Literal["change_direction", "follow_indicat
             raise Refused(f"{finding} must be your own finding, with {decision} in its big_conclusions.")
         version = f["version"]
     seen = check_refs(refs)
-    if why := board.paused(case, me):
-        raise Refused(f"One stop at a time. {why}")
-    q = board.ask_person({"question": proposal, "reason": evidence_for, "options": other_options,
-                          "approval": {"kind": decision, "against": evidence_against, "records": seen, "finding": finding, "version": version}})
+    with board.lock:
+        if why := board.paused(case, me):
+            raise Refused(f"One stop at a time. {why}")
+        q = board.ask_person({"question": proposal, "reason": evidence_for, "options": other_options,
+                              "approval": {"kind": decision, "against": evidence_against, "records": seen, "finding": finding, "version": version}})
     board.keep_reasoning(case, me, f"Asked for approval, {decision}: {proposal}", evidence_for=evidence_for, evidence_against=evidence_against, other_options=other_options, records=refs, finding=finding, question=q["id"])
     searches_since[(case, me)] = 0
     return {"status": "waiting", "question_id": q["id"], "next": "Show them the proposal and both sides in chat, then stop. They answer in rir-ok, and it arrives through read_messages. No answer is not a yes."}
@@ -948,13 +988,14 @@ def start_case(triggered_by: Told = None, suspected: Told = None,
     rows = evidence_rows(case)
     if not rows:
         raise Refused("There is no evidence on this case yet. Tell your investigator.")
-    if any((q.get("start") or q.get("draft")) and not q["answer"] for q in board.questions(case)):
-        raise Refused("A start or a text is already waiting for an answer. Your investigator runs rir-ok.")
     answers = {k: v for k, v in {"What triggered this": triggered_by, "What we suspect": suspected, "Questions to answer": [q.strip() for q in questions],
                                  "Time window": time_window, "In scope": in_scope, "Known and normal": known_normal, "Out of scope": out_of_scope}.items() if v}
     text = "\n\n".join(f"{k}:\n" + ("\n".join(f"{n}. {q}" for n, q in enumerate(v, 1)) if isinstance(v, list) else v) for k, v in answers.items())
-    q = board.ask_person({"question": f"Start this case, at {depth} depth, with this evidence?", "reason": "Nothing is searched until you say yes",
-                          "start": {"answers": answers, "text": text, "depth": depth, "evidence": rows}})
+    with board.lock:                             # so two agents asking at once can't both pass the check
+        if any((q.get("start") or q.get("draft")) and not q["answer"] for q in board.questions(case)):
+            raise Refused("A start or a text is already waiting for an answer. Your investigator runs rir-ok.")
+        q = board.ask_person({"question": f"Start this case, at {depth} depth, with this evidence?", "reason": "Nothing is searched until you say yes",
+                              "start": {"answers": answers, "text": text, "depth": depth, "evidence": rows}})
     return {"status": "waiting", "question_id": q["id"], "evidence": [{k: v for k, v in r.items() if v and k != "id"} for r in rows],
             "next": "Show this list to your investigator in chat, in full, with what is missing and not loaded. Then stop. They say go in rir-ok, and the answer arrives through read_messages."}
 
@@ -1070,7 +1111,7 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
         return {"status": "bad_query", "notes": [f"OpenSearch refused it: {why_refused(e)}"]}
     except Exception as e:
         part.unlink(missing_ok=True)
-        raise Broke(exact(e))
+        raise broke(e)
     with open(folder / "datasets.jsonl", "a") as log:
         log.write(json.dumps({"at": now(), "agent": me, "file": name, "why": why, "rows": rows,
                               "sha256": digest.hexdigest(), "query": q}) + "\n")
@@ -1080,7 +1121,7 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
 
 # ── findings ─────────────────────────────────────────────────────────────────
 
-class FileRef(BaseModel):
+class FileRef(Given):
     image: str
     path: str
     sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
@@ -1090,7 +1131,7 @@ Title = Annotated[str, Field(min_length=5, max_length=200)]
 Basis = Literal["recorded", "indicated", "inferred"]
 
 
-class Claim(BaseModel):
+class Claim(Given):
     text: Annotated[str, Field(min_length=10, max_length=1000, description="One fact, in one sentence")]
     basis: Annotated[Basis, Field(description="recorded: a record says exactly this. indicated: a record shows something close, and how that artifact behaves closes the gap. inferred: no record says it; you reasoned it from other facts")]
     refs: Annotated[list[str], Field(max_length=50, description="Records behind it. Needed for recorded and indicated")] = []
@@ -1111,12 +1152,12 @@ Files = Annotated[list[FileRef], Field(max_length=100, description="Files extrac
 Runs = Annotated[list[str], Field(max_length=20, description="Run ids from rir-run, for every script this rests on")]
 
 
-class Moment(BaseModel):
+class Moment(Given):
     ref: Annotated[str, Field(description="The record this comes from. The time is taken from it.")]
     what: Annotated[str, Field(min_length=5, max_length=500, description="What happened, in one plain sentence")]
 
 
-class Indicator(BaseModel):
+class Indicator(Given):
     kind: Literal["ip", "domain", "url", "email", "md5", "sha1", "sha256", "file_name", "file_path", "registry_key", "service", "user_agent", "account", "command", "other"]
     value: Annotated[str, Field(min_length=2, max_length=2000, description="Exactly as it appears in the record, not defanged")]
     ref: Annotated[str, Field(description="A record that contains it")]
@@ -1456,10 +1497,12 @@ async def decisions(request):
         return JSONResponse({"error": "This needs an investigator's key"}, 401)
     case, who = e["case"], e["name"]
     if request.method == "GET":
-        rows = [f for f in records.findings(case) if f["state"] in ("DRAFT", "ASKED")]
-        for f in rows:
-            f["originals"] = [records.original(case, r["ref"]) for r in f["records"][:10]]
-        return JSONResponse({"case": case, "findings": rows, "questions": [q for q in board.questions(case) if not q["answer"]]})
+        def undecided():
+            rows = [f for f in records.findings(case) if f["state"] in ("DRAFT", "ASKED")]
+            for f in rows:
+                f["originals"] = [records.original(case, r["ref"]) for r in f["records"][:10]]
+            return {"case": case, "findings": rows, "questions": [q for q in board.questions(case) if not q["answer"]]}
+        return JSONResponse(await run_in_threadpool(undecided))      # a long board must not hold up the agents
     try:
         want = Decision.model_validate_json(await request.body())
         policy.log(case, event="decision", person=who, machine=policy.client_ip.get(), **want.model_dump())
@@ -1562,8 +1605,6 @@ async def texts(request):
 
 
 def app():
-    host = policy.RESOURCE.split("//")[1].split("/")[0]
-    return policy.RememberAddress(mcp.streamable_http_app(
-        stateless_http=True, json_response=True,
-        transport_security=TransportSecuritySettings(allowed_hosts=[host, *filter(None, os.environ.get("RIR_ALLOWED_HOSTS", "").split(","))],
-                                                     allowed_origins=[])))
+    hosts = [policy.RESOURCE.split("//")[1].split("/")[0], *filter(None, os.environ.get("RIR_ALLOWED_HOSTS", "").split(","))]
+    return policy.Gate(mcp.streamable_http_app(stateless_http=True, json_response=True,
+                                               transport_security=TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[])), hosts)

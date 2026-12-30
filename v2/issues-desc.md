@@ -52,6 +52,18 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-084 | On machines with other forensic tools, one package from the guide would not install | The guide names the one that does |
 | RIR-085 | Records with a very long command line couldn't be loaded | They load. Cases made before the fix need to be made again |
 | RIR-086 | Counting by some original log fields gave empty or wrong answers without saying so | It refuses, and says how to get the right count |
+| RIR-087 | One odd character in a file name could make a whole case unreadable | It no longer matters which characters evidence contains |
+| RIR-088 | One very long search could crash the database for every case | Such searches are refused, and each agent takes turns |
+| RIR-089 | If an agent misspelled a filter, it got everything back and wasn't told | It is refused, with the right names |
+| RIR-090 | Two agents starting a case at the same moment got in each other's way | Only one request waits for you |
+| RIR-091 | A power cut could stop work on a case until someone repaired a file | The damaged entry is marked, and work goes on |
+| RIR-092 | A typing mistake in a date stopped the agent until you answered | It is told what is wrong and corrects it |
+| RIR-093 | After a database outage you had to release each agent separately | One answer releases them all |
+| RIR-094 | Three of the investigator's routes skipped a check that the main one had | All of them check |
+| RIR-095 | Failed sign-ins weren't kept | They are logged, without the key |
+| RIR-096 | After 13 months every agent would have lost the server, with no simple way to renew it | Setup renews it, and a health check warns you first |
+| RIR-097 | The server kept opening new connections to the database under load | It reuses them |
+| RIR-023 | The case board got slow with thousands of findings | It stays fast |
 
 ## Still open
 
@@ -70,7 +82,6 @@ A short version of [issues.md](issues.md), with the same numbers.
 |---|---|
 | RIR-021 | Long sessions may be shortened too late, so the agent could forget details |
 | RIR-022 | The checking agent uses the same AI model, so it may make the same mistakes |
-| RIR-023 | The shared case board gets very slow with thousands of findings |
 | RIR-025 | The case overview is longer than it needs to be |
 | RIR-026 | Similar alerts aren't grouped, and long ones are cut short |
 | RIR-027 | Searching for a very short file name returns unrelated files |
@@ -108,6 +119,14 @@ protect the agent and approvals, make a numbered release, then prove it on real 
 | RIR-079 | Some code is too tangled to change safely, and four of the agent's guards have no direct tests |
 | RIR-080 | There are no numbered versions and no safe way to update |
 | RIR-081 | When you approve a finding, you aren't shown how solid its proof trail is |
+
+**From the stress test and review on 29 December 2026**
+
+| Issue | What is wrong |
+|---|---|
+| RIR-098 | Unfinished connections are kept open longer than needed |
+| RIR-099 | There is an upper limit on how many agents one server can handle, and it can't be raised by adding a second one |
+| RIR-100 | The agent machine's protection has never been tested on a plain VM |
 
 **Later, when several people or agents use it**
 

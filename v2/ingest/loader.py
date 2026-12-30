@@ -149,11 +149,17 @@ def whole_size(path: Path, t: dict, seconds: float) -> dict:
             "minutes": round(seconds / share * (2 + kept) / 60, 1)}
 
 
+def entries(path: Path) -> list[dict]:
+    """A file the MCP server adds to. Only \\n ends an entry, because the text in one may contain U+2028. Left out: an entry still being written
+    at the end, and half an entry that a full disk or power cut left, which records.append() marks on the next line."""
+    lines = path.read_bytes().split(b"\n")[:-1] if path.exists() else []
+    mark = b'{"cut_off":'
+    return [json.loads(x) for x, after in zip(lines, lines[1:] + [b""]) if not x.startswith(mark) and not after.startswith(mark)]
+
+
 def cited_lines(case: str, label: str) -> set[int]:
     """Lines that findings rest on. These are loaded whatever the filter says."""
-    path = REQUESTS / case / "findings.jsonl"
-    rows = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
-    return {rec["line"] for f in rows for rec in f["records"] if rec["image"] == label and rec.get("line")}
+    return {rec["line"] for f in entries(REQUESTS / case / "findings.jsonl") for rec in f["records"] if rec["image"] == label and rec.get("line")}
 
 
 def answer(client, request: dict) -> dict:
@@ -350,8 +356,7 @@ def cloud(client, request: dict) -> dict:
 
 
 def cited_refs(case: str) -> set[str]:
-    path = REQUESTS / case / "findings.jsonl"
-    return {rec["ref"] for x in (path.read_text().splitlines() if path.exists() else []) for rec in json.loads(x)["records"]}
+    return {rec["ref"] for f in entries(REQUESTS / case / "findings.jsonl") for rec in f["records"]}
 
 
 def note(case: str, label: str, entry: dict) -> None:
@@ -410,10 +415,8 @@ def work(client, beside: dict | None = None) -> int:
     for requests in sorted(REQUESTS.glob("ir-*/formats.jsonl")):
         case = requests.parent.name
         answers = STATE / case / "formats"
-        for line in requests.read_text().splitlines(keepends=True):
-            if not line.endswith("\n"):
-                break
-            r = {**json.loads(line), "case": case}
+        for r in entries(requests):
+            r = {**r, "case": case}
             out = answers / f"{r['id']}-{r['mode']}.json"
             if out.exists() or (beside and out in beside):
                 continue

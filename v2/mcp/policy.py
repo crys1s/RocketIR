@@ -15,6 +15,8 @@ from pathlib import Path
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 
+from records import append, read_lines
+
 STATE = Path(os.environ.get("RIR_STATE", "/state"))
 CUSTODY = Path(os.environ.get("RIR_CUSTODY", "/custody"))
 AUDIT = Path(os.environ.get("RIR_AUDIT", "/audit"))
@@ -63,16 +65,63 @@ def teammates() -> list[str]:
     return sorted({e["name"] for e in entries().values() if e["role"] == "agent" and e["case"] == case} - {me})
 
 
-class RememberAddress:
-    """Notes which machine a request came from, for lookup()."""
+REFUSALS_AN_HOUR = 1000                          # then only the count stops growing; a flood can't fill the disk
+_refusals: list[float] = []
 
-    def __init__(self, app):
-        self.app = app
+
+def why_refused(token: str) -> dict:
+    """For the log of refused sign-ins. Never the token itself."""
+    if not token:
+        return {"why": "no token"}
+    try:
+        e = json.loads(TOKENS.read_text()).get(hashlib.sha256(token.encode()).hexdigest())
+    except (OSError, ValueError):
+        return {"why": "token list unreadable"}
+    if not e:
+        return {"why": "unknown token"}
+    who = {k: e[k] for k in ("case", "name", "role")}
+    return {"why": "expired" if e["expires"] <= time.time() else "wrong machine" if e["vm"] not in ("any", client_ip.get()) else "wrong kind of token", **who}
+
+
+def log_refusal(path: str, token: str) -> None:
+    global _refusals
+    _refusals = [t for t in _refusals if t > time.time() - 3600]
+    if len(_refusals) >= REFUSALS_AN_HOUR:
+        return
+    _refusals.append(time.time())
+    try:
+        append(AUDIT / "refused-sign-ins.jsonl", {"at": now(), "machine": client_ip.get(), "path": path[:200], **why_refused(token),
+                                                  **({"note": "Limit for this hour reached. More are not written down."} if len(_refusals) == REFUSALS_AN_HOUR else {})})
+    except OSError:                              # it was refused either way
+        pass
+
+
+class Gate:
+    """In front of every route: notes which machine a request came from, refuses a browser or a wrong host name, and logs refused sign-ins."""
+
+    def __init__(self, app, hosts: list[str]):
+        self.app, self.hosts = app, hosts
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope.get("client"):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        if scope.get("client"):
             client_ip.set(scope["client"][0])
-        await self.app(scope, receive, send)
+        if scope["path"] == "/health":               # for the container's own check; says nothing about cases
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+            return await send({"type": "http.response.body", "body": b"ok"})
+        headers = {k.lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        if headers.get(b"host") not in self.hosts or b"origin" in headers:
+            code = 403 if b"origin" in headers else 421
+            await send({"type": "http.response.start", "status": code, "headers": [(b"content-type", b"text/plain")]})
+            return await send({"type": "http.response.body", "body": b"Wrong host name" if code == 421 else b"Not for browsers"})
+
+        async def watch(message):
+            if message["type"] == "http.response.start" and message["status"] == 401:
+                log_refusal(scope["path"], headers.get(b"authorization", "").removeprefix("Bearer "))
+            await send(message)
+
+        await self.app(scope, receive, watch)
 
 
 def same_args(args) -> str:
@@ -81,12 +130,7 @@ def same_args(args) -> str:
 
 
 def log(case: str, **fields) -> None:
-    folder = AUDIT / case
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / "mcp.jsonl", "a") as f:
-        f.write(json.dumps({"at": now(), **fields}, default=str) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    append(AUDIT / case / "mcp.jsonl", {"at": now(), **fields})
 
 
 def caller() -> tuple[str, str]:
@@ -158,8 +202,7 @@ def shown_in(case: str, refs: set[str], tools: set[str]) -> dict[str, str]:
 
 
 def log_lines(case: str) -> list[dict]:
-    path = AUDIT / case / "mcp.jsonl"
-    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return read_lines(AUDIT / case / "mcp.jsonl")
 
 
 # ── manifest ─────────────────────────────────────────────────────────────────
