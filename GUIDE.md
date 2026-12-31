@@ -115,6 +115,25 @@ figure. Set a limit in the Claude Console as well. A model on your own Ollama se
 When the case ends, run `sudo rir-case stop` on SIFT and `sudo host/case.py shut-off ir-2026-0001` on the host. Save
 `/cases` and restore the snapshot.
 
+### Comparing runs
+
+To try the same investigation in different ways, give each run its own case, so no run can read another's findings:
+
+```bash
+sudo host/case.py method ir-2026-0002 "OpenSearch and evidence"
+sudo host/case.py new-run ir-2026-0002 --only plaso --by ann
+sudo host/case.py new-run ir-2026-0002 --only disk --by ann
+```
+
+The last two open new cases holding only that kind of file, with nothing loaded. Don't give those agents `--source`: it would show them everything.
+Use the same model, effort and limit each time, and the text in [comparison/prompt.md](comparison/prompt.md). Afterwards:
+
+```bash
+sudo host/case.py compare ir-2026-0002 ir-2026-0003 ir-2026-0004 --json runs.json
+```
+
+It shows tokens, cost, time, calls, failures, scripts and the biggest outputs. It doesn't judge the answers.
+
 ### The agent's workspace, a shared source and new tools
 
 - **Workspace:** each agent works in `/cases/<case>/<name>`, with folders for evidence copies, extracted files, scripts and output.

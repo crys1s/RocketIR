@@ -1,5 +1,5 @@
 """python -m unittest discover -s sift/tests"""
-import json, os, sys, tempfile, unittest
+import importlib.util, json, os, sys, tempfile, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -46,6 +46,14 @@ class T(unittest.TestCase):
         v = lambda tool, spent, limit=10, event="PreToolUse": spending.verdict({"hook_event_name": event, "tool_name": tool}, spent, limit)
         self.assertIsNone(v("Bash", 8.99)); self.assertIn("writing up", v("Bash", 9)); self.assertIn("writing up", v("mcp__rocketir__run_query", 9.5)); self.assertIsNone(v("mcp__rocketir__record_finding", 9.5)); self.assertIsNone(v("mcp__rocketir__close_item", 9.5))
         self.assertIn("limit reached", v("mcp__rocketir__record_finding", 10)); self.assertIn("limit reached", v("", 10, event="UserPromptSubmit")); self.assertIsNone(v("", 9.5, event="UserPromptSubmit")); self.assertIsNone(v("", 99, event="Stop")); self.assertIsNone(v("Bash", 99, 0))
+
+    def test_output_size_and_errors_are_noted(self):
+        spec = importlib.util.spec_from_file_location("call_log", Path(__file__).parent.parent / "call-log.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        done = lambda said: m.came_back({"hook_event_name": "PostToolUse", "tool_response": said})
+        self.assertEqual(done({"stdout": "h\u00e9llo", "stderr": "xx", "interrupted": False}), {"output_bytes": 8}); self.assertEqual(done("abc"), {"output_bytes": 3}); self.assertEqual(done({"stdout": None}), {"output_bytes": 0})
+        self.assertEqual(done([{"type": "text", "text": "a"}])["output_bytes"], len('[{"type": "text", "text": "a"}]')); self.assertEqual(done("\ud800")["output_bytes"], 1); self.assertEqual(m.came_back({"hook_event_name": "PreToolUse"}), {})
+        self.assertEqual(m.came_back({"hook_event_name": "PostToolUseFailure", "error": "e" * 900}), {"output_bytes": 900, "error": "e" * 500}); self.assertIn("error", m.came_back({"hook_event_name": "PostToolUseFailure"}))
+        self.assertLessEqual(len(json.dumps(m.came_back({"hook_event_name": "PostToolUseFailure", "error": "\u00e9" * 900})["error"])), 800)
 
 
 if __name__ == "__main__":

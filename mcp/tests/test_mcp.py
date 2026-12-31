@@ -1,5 +1,5 @@
 """python -m unittest discover -s mcp/tests    Runs the real server over HTTPS against a stand-in OpenSearch."""
-import asyncio, gzip, json, os, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
+import asyncio, gzip, hashlib, json, os, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -791,6 +791,29 @@ class T(unittest.TestCase):
         case("agent", OTHER, "bob", "--vm", "10.9.0.2", "--hours", "0.0001", "--source", str(src / "two")); time.sleep(0.6)
         self.assertIn(f"Still shared after its agent's key ran out: {src}/two", case("health")[1])
         run("shut-off", OTHER, "bob"); self.assertEqual(shared(), []); self.assertNotIn("Still shared", case("health")[1])
+
+    def test_runs_are_set_up_and_compared(self):
+        first = run("new", "Two machines", "--by", "ann", "--about", "Odd logons").strip(); ev, out = D / "evidence" / first, D / "processed" / first
+        for f in ("DC01.dd", "logs/fw.log", "memory/DC01.mem"): (ev / f).write_text(f)
+        for n in ("DC01.E01", "PC1.E01"): (out / n).mkdir(); (out / n / f"{n}.plaso").write_text(n); (out / n / f"{n}.jsonl.gz").write_text("x")
+        run("evidence", first, "add", "--by", "ann", "--acquired", "DC01.dd=" + hashlib.md5(b"DC01.dd").hexdigest())
+        text = run("new-run", first, "--only", "plaso", "--by", "ann"); second = text.split()[0]; third = run("new-run", first, "--only", "disk", "--by", "ann").split()[0]
+        files = lambda c: sorted(p.relative_to(D / "evidence" / c).as_posix() for p in (D / "evidence" / c).rglob("*") if p.is_file())
+        self.assertEqual(files(second), ["DC01.plaso", "PC1.plaso"]); self.assertEqual(files(third), ["DC01.dd"]); self.assertEqual((ev / "DC01.dd").stat().st_nlink, 2)
+        self.assertIn("matches the acquisition MD5", run("evidence", third)); self.assertIn("sha256", run("evidence", second)); self.assertIn("no .plaso", run("new-run", third, "--only", "plaso", "--by", "ann", ok=False))
+        run("method", first, "OpenSearch and evidence"); self.assertNotIn("method", (D / f"custody/{second}/case.json").read_text())
+        def line(case, event, at, call, tool="Bash", **k): return "2026 10.0.0.1 <133>x rir-agent: " + json.dumps({"event": event, "case": case, "agent": "ann", "session": "s", "at": f"2026-12-31T10:{at}+00:00", "tool": tool, "call": call, "args_sha256": "", "input": '{"command": "python3 a.py"}', "effort": "high",
+            "run": {"claude-opus-5-6": {"replies": 4, "tokens": [1000, 0, 200, 30000, 500], "usd": 1.5}}, **k}) + "\n"
+        log = D / "audit/sift/compare.log"; log.parent.mkdir(exist_ok=True); self.addCleanup(log.unlink)
+        log.write_text(line(first, "PreToolUse", "00:00", "a", "mcp__rocketir__run_query") + line(first, "PostToolUse", "00:02", "a", "mcp__rocketir__run_query") + line(second, "PreToolUse", "00:00", "b") + line(second, "PostToolUse", "01:00", "b", output_bytes=9500)
+                       + line(second, "PreToolUse", "02:00", "c") + line(second, "PostToolUseFailure", "02:05", "c", output_bytes=30, error="no module\x1b[2J named evtx") + line(second, "PreToolUse", "03:00", "d", refused="limit"))
+        script = {"id": "R-00000001", "at": "2026", "agent": "ann", "command": ["a.py"], "script_name": "a.py", "script": "", "script_sha256": "", "stdout": "", "stderr": "", "exit_code": 1, "seconds": 1, "inputs": []}
+        (D / f"findings/{second}/runs").mkdir(parents=True); (D / f"findings/{second}/runs/R-00000001.json").write_text(json.dumps(script))
+        out = run("compare", first, second, third, "--json", str(D / "compare.json")); a, b, c = json.loads((D / "compare.json").read_text())
+        self.assertEqual((a["method"], b["method"], c["method"]), ("OpenSearch and evidence", "plaso only", "disk only")); self.assertEqual((a["calls"]["rocketir"], a["output_bytes"], a["output_not_measured"], a["tool_seconds"]), (1, None, 1, 2))
+        self.assertEqual((b["calls"]["shell"], b["failed_calls"], b["refused_for_spending"], b["output_bytes"], b["tool_seconds"], b["elapsed_seconds"]), (2, 1, 1, 9530, 65, 180)); self.assertEqual((b["usd"], b["tokens"]["cache_read"], b["scripts_saved"], b["scripts_failed"]), (1.5, 30000, 1, 1))
+        self.assertEqual((c["sessions"], c["usd"], c["output_bytes"]), (0, 0, 0)); self.assertIn("9.5 KB", out); self.assertIn("not recorded", out); self.assertIn("named evtx", out); self.assertNotIn("\x1b", out); self.assertIn("nothing recorded", out)
+        self.assertIn("No case", run("compare", first, "ir-2026-9999", ok=False))
 
     def test_odd_characters_and_half_written_entries(self):
         tok, _ = keys(name="odd"); self.addCleanup(run, "shut-off", LAB, "odd")

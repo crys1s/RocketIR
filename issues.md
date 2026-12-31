@@ -442,6 +442,13 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** files in `/source` aren't registered or hashed by the server, and every agent given it sees all of it. Copies are limited only by the agent's rules, not by a quota. A share outlives a key that runs out until the next `agent` or `shut-off`; `health` reports it.
 - **Test:** `test_a_source_folder_is_shared_only_while_its_agents_are_live`. The SIFT side was checked in an Ubuntu 24.04 container with mounts and the firewall faked, including a hostile link left in the workspace
 
+### RIR-114 Runs couldn't be compared (medium)
+
+- **Seen:** when planning runs of one investigation on OpenSearch, `.plaso` and `.E01`. Tokens and cost were kept, but not how much text each command returned, why a call failed, or how a run worked. Nothing showed runs side by side, and a second run on the same case could read the first one's findings.
+- **Fix:** the call log adds `output_bytes` and `error` to finished calls. `case.py compare` reads the logs already on the host. `case.py new-run` opens a separate case from hard links, so it takes no extra space on the same disk.
+- **Remaining limits:** `output_bytes` is what the tool returned, before the agent's program shortens a long answer, so it can be more than the model read. Runs from before this change show "not recorded". Time in tools adds up calls that ran at the same time. Whether answers are right is for a person to judge.
+- **Test:** `test_runs_are_set_up_and_compared` and `test_output_size_and_errors_are_noted`. Not yet tried with a real agent
+
 ### RIR-112 No way to give an agent a tool it needs (medium)
 
 - **Seen:** an agent has no internet and no `sudo`, and its rules didn't say how to ask.

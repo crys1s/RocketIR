@@ -29,6 +29,22 @@ def used(account: str, env: dict, session: str) -> tuple[dict, float]:
         return m.totals(session), m.spent()
 
 
+def came_back(event: dict) -> dict:
+    """How much text a finished call handed to the model, and the error if it failed. The text itself isn't kept here."""
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        error = str(event.get("error") or "no message")
+        kept = error[:500]
+        while len(json.dumps(kept)) > 800:              # rsyslog cuts a line at 8 KB, and one odd character can take six
+            kept = kept[:-20]
+        return {"output_bytes": len(error.encode("utf-8", "replace")), "error": kept}
+    if event.get("hook_event_name") != "PostToolUse":
+        return {}
+    said = event.get("tool_response")
+    if isinstance(said, dict) and "stdout" in said:
+        said = f"{said.get('stdout') or ''}{said.get('stderr') or ''}"
+    return {"output_bytes": len((said if isinstance(said, str) else json.dumps(said, ensure_ascii=False)).encode("utf-8", "replace"))}
+
+
 class Call(socketserver.StreamRequestHandler):
     timeout = 10
 
@@ -49,7 +65,7 @@ class Call(socketserver.StreamRequestHandler):
             "session": event.get("session_id"), "subagent": event.get("agent_type"), "sha256": hashlib.sha256(raw).hexdigest(),
             "args_sha256": hashlib.sha256(json.dumps(args, sort_keys=True).encode()).hexdigest(),
             "model": event.get("model") or env.get("RIR_MODEL"), "effort": (event.get("effort") or {}).get("level") if isinstance(event.get("effort"), dict) else None,
-            "run": run, "spent_usd": round(spent, 4), "limit_usd": float(env.get("RIR_LIMIT_USD") or 0), **({"refused": refused} if refused else {}), "input": json.dumps(args)[:3000], **({"answer": json.dumps(said)[:2000]} if said else {})})         # short enough for one syslog message
+            "run": run, "spent_usd": round(spent, 4), "limit_usd": float(env.get("RIR_LIMIT_USD") or 0), **({"refused": refused} if refused else {}), **came_back(event), "input": json.dumps(args)[:3000], **({"answer": json.dumps(said)[:2000]} if said else {})})         # short enough for one syslog message
         with open(LOG, "a") as f:
             f.write(line + "\n")
             f.flush()

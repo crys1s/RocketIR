@@ -17,6 +17,9 @@
   case.py use-index <case> <index> --by NAME            start from an OpenSearch index you already have
   case.py findings  <case>                               the case's findings, then drafts
   case.py usage <case>                                   model, tokens and cost of every run
+  case.py compare   <case> <case> ... [--json FILE]      several runs side by side: tokens, cost, time, failures, biggest outputs
+  case.py new-run   <case> --only plaso|disk --by NAME   a fresh case with only that kind of evidence from <case>, nothing loaded
+  case.py method    <case> "how this run works"          a label for compare. The agent isn't shown it
   case.py checklist <case> [--skip ITEM --why "..." --by NAME]     questions and hosts still open
   case.py health                                         disk, certificates, damaged records, refused sign-ins
   case.py crosscheck <case>                              compare the agents' logs with the server's
@@ -104,12 +107,14 @@ def share_folders(tokens: dict) -> None:
         subprocess.run(["exportfs", "-ra"], check=True)
 
 
-def new(a):
+def open_case(a) -> str:
     year = datetime.now(timezone.utc).year
     with change(data_dir() / "secrets/cases.json") as cases:
         n = max((int(c[-4:]) for c in cases if c.startswith(f"ir-{year}-")), default=0) + 1
         case = f"ir-{year}-{n:04d}"
         cases[case] = {"title": a.title, "about": a.about, "opened_by": a.by, "local_only": a.local_only, "opened": datetime.now(timezone.utc).isoformat()}
+        if getattr(a, "method", None):
+            cases[case]["method"] = a.method
         for d in ("evidence", "processed", "exports"):
             folder = data_dir() / d / case
             folder.mkdir()
@@ -120,8 +125,41 @@ def new(a):
                 os.chown(folder, folder.parent.stat().st_uid, folder.parent.stat().st_gid)
         custody = data_dir() / "custody" / case
         custody.mkdir(parents=True)
-        (custody / "case.json").write_text(json.dumps({"case": case, **cases[case]}))
-    print(case)
+        (custody / "case.json").write_text(json.dumps({"case": case, **{k: v for k, v in cases[case].items() if k != "method"}}))
+    return case
+
+
+def new(a):
+    print(open_case(a))
+
+
+def new_run(a):
+    """A fresh case for another attempt at the same evidence, holding only one kind of it. Nothing is loaded, so the agent works from the files."""
+    was, root = known(a.source_case), data_dir()
+    if a.only == "plaso":
+        files = {re.sub(r"\.e01$", "", p.stem, flags=re.I) + ".plaso": p for p in sorted((root / "processed" / a.source_case).rglob("*.plaso"))}
+    else:
+        files = {p.name: p for p in sorted((root / "evidence" / a.source_case).iterdir()) if p.is_file() and (p.suffix.lower() in hostmap.IMAGE_EXT or hostmap.SEGMENT.search(p.name))}
+    if not files:
+        sys.exit(f"{a.source_case} has no {'.plaso files' if a.only == 'plaso' else 'disk images'}")
+    case = open_case(argparse.Namespace(title=f"{was['title']} ({a.only} only)", by=a.by, local_only=was["local_only"], method=f"{a.only} only",
+                                        about="\n".join(filter(None, (was.get("about"), "Nothing is loaded in OpenSearch, on purpose. Work from the files in /evidence with your own scripts.")))))
+    for name, p in files.items():
+        to = root / "evidence" / case / name
+        try:
+            os.link(p, to)                                       # the same file under a second name: no space used
+        except OSError:
+            shutil.copy2(p, to)
+    old = load(root / "custody" / a.source_case / "evidence.json")
+    print(f"{case} is open, with {', '.join(files)}\nHashing them now")
+    return evidence(argparse.Namespace(case=case, do="add", by=a.by, acquired=[f"{n}={old[n]['acquired']}" for n in files if old.get(n, {}).get("acquired")]))
+
+
+def method(a):
+    known(a.case)
+    with change(data_dir() / "secrets/cases.json") as cases:
+        cases[a.case]["method"] = a.text
+    print(f"{a.case}: {a.text}")
 
 
 def known(case: str) -> dict:
@@ -438,6 +476,60 @@ def usage(a):
         print(f"{refused} call(s) refused because of the limit")
 
 
+def seconds(a: str, b: str) -> float:
+    return max(0.0, (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
+
+
+def measure(case: str) -> dict:
+    """What one case's agents did and used, from the logs on this host."""
+    records.ROOT = data_dir() / "findings"
+    rows = sorted(records.sift_lines(data_dir() / "audit", case), key=lambda r: r["at"])
+    every, asked = records.runs(rows), {r["call"]: r for r in rows if r["event"] == "PreToolUse" and r.get("call")}
+    ended = [r for r in rows if r["event"] in ("PostToolUse", "PostToolUseFailure")]
+    failed = [r for r in ended if r["event"] == "PostToolUseFailure"]
+    sized = [r for r in ended if "output_bytes" in r]
+    kinds = collections.Counter("shell" if r["tool"] == "Bash" else "rocketir" if r["tool"].startswith("mcp__rocketir__") else "other" for r in rows if r["event"] == "PreToolUse" and not r.get("refused"))
+    said = lambda r: {"tool": r["tool"].removeprefix("mcp__rocketir__"), "input": r.get("input", "")[:300], "bytes": r.get("output_bytes"), **({"error": r["error"]} if r.get("error") else {})}
+    scripts = [json.loads(p.read_text()) for p in sorted((records.ROOT / case / "runs").glob("R-*.json"))]
+    answers = {x["id"]: x for x in records.lines(case, "answers")}
+    questions = records.lines(case, "questions")
+    return {"case": case, "method": known(case).get("method") or "not set", "models": sorted({f"{r['model']} ({r['effort']})" for r in every}), "sessions": len({r["session"] for r in every}),
+            "from": rows[0]["at"] if rows else None, "to": rows[-1]["at"] if rows else None, "elapsed_seconds": seconds(rows[0]["at"], rows[-1]["at"]) if rows else 0,
+            "tool_seconds": sum(seconds(asked[r["call"]]["at"], r["at"]) for r in ended if r.get("call") in asked), "waiting_for_person_seconds": sum(seconds(q["at"], answers[q["id"]]["at"]) for q in questions if q["id"] in answers),
+            "replies": sum(r["replies"] for r in every), "tokens": {k: sum(r["tokens"][k] for r in every) for k in records.KINDS}, "usd": round(sum(r["usd"] for r in every), 2),
+            "calls": {k: kinds[k] for k in ("shell", "rocketir", "other")}, "refused_for_spending": sum(1 for r in rows if r.get("refused")), "failed_calls": len(failed), "output_bytes": sum(r["output_bytes"] for r in sized) if sized or not ended else None,
+            "output_not_measured": len(ended) - len(sized), "scripts_saved": len(scripts), "scripts_failed": sum(x["exit_code"] != 0 for x in scripts), "questions_asked": len(questions),
+            "findings": dict(collections.Counter(f["state"] for f in records.findings(case))), "biggest_outputs": [said(r) for r in sorted(sized, key=lambda r: -r["output_bytes"])[:5]], "failures": [said(r) for r in failed[:10]]}
+
+
+def compare(a):
+    """Runs side by side. It counts what was used and what went wrong; whether the answers are right is for a person to judge."""
+    all_of = [measure(c) for c in dict.fromkeys(a.cases)]
+    span = lambda s: f"{int(s) // 3600}h {int(s) % 3600 // 60:02}m" if s >= 3600 else f"{int(s) // 60}m {int(s) % 60:02}s"
+    size = lambda n: "not recorded" if n is None else f"{n / 1000:,.1f} KB"
+    table = [("Method", lambda m: m["method"]), ("Model (effort)", lambda m: ", ".join(m["models"]) or "nothing recorded"), ("Sessions", lambda m: m["sessions"]), ("First to last call", lambda m: span(m["elapsed_seconds"])),
+             ("  time in tools", lambda m: span(m["tool_seconds"])), ("  questions waiting on you", lambda m: span(m["waiting_for_person_seconds"])), ("Cost, list price", lambda m: f"${m['usd']:.2f}"), ("Replies", lambda m: f"{m['replies']:,}"),
+             ("Tokens in, new", lambda m: f"{m['tokens']['input']:,}"), ("Tokens in, to cache", lambda m: f"{m['tokens']['cache_write_5m'] + m['tokens']['cache_write_1h']:,}"), ("Tokens in, from cache", lambda m: f"{m['tokens']['cache_read']:,}"), ("Tokens out", lambda m: f"{m['tokens']['output']:,}"),
+             ("Tool output to the model", lambda m: size(m["output_bytes"]) + (f" ({m['output_not_measured']} calls unmeasured)" if m["output_not_measured"] and m["output_bytes"] is not None else "")), ("Shell commands", lambda m: m["calls"]["shell"]), ("RocketIR calls", lambda m: m["calls"]["rocketir"]), ("Other tool calls", lambda m: m["calls"]["other"]),
+             ("Failed calls", lambda m: m["failed_calls"]), ("Refused at the limit", lambda m: m["refused_for_spending"]), ("Scripts kept (rir-run)", lambda m: m["scripts_saved"]), ("  ended in an error", lambda m: m["scripts_failed"]), ("Questions asked", lambda m: m["questions_asked"]),
+             ("Findings", lambda m: ", ".join(f"{n} {k.lower()}" for k, n in m["findings"].items()) or "none")]
+    rows = [("", *(m["case"] for m in all_of)), *((name, *(plain(str(get(m))) for m in all_of)) for name, get in table)]
+    wide = [max(len(r[n]) for r in rows) for n in range(len(all_of) + 1)]
+    for r in rows:
+        print("  ".join(x.ljust(w) for x, w in zip(r, wide)).rstrip())
+    one = lambda text: plain(" ".join(str(text).split()))[:150]
+    for m in all_of:
+        if m["biggest_outputs"] or m["failures"]:
+            print(f"\n{m['case']}, {plain(m['method'])}")
+        for x in m["biggest_outputs"]:
+            print(f"  big output  {size(x['bytes']):>12}  {x['tool']}: {one(x['input'])}")
+        for x in m["failures"]:
+            print(f"  failed      {x['tool']}: {one(x['input'])}\n              {one(x.get('error', 'no message recorded'))}")
+    if a.json:
+        Path(a.json).write_text(json.dumps(all_of, indent=1))
+        print(f"\nEverything above, and more, is in {a.json}")
+
+
 def checklist(a):
     """Questions and hosts, and how each was closed. A person can close one too."""
     known(a.case)
@@ -531,6 +623,9 @@ def main() -> int:
     p.add_argument("--local-only", action="store_true", help="only your own Ollama models may work on it"); p.set_defaults(run=new)
     sub.add_parser("health").set_defaults(run=health)
     sub.add_parser("cases").set_defaults(run=lambda a: [print(f"{k}  {v['title']}{'  [local only]' if v['local_only'] else ''}") for k, v in load(data_dir() / "secrets/cases.json").items()])
+    p = sub.add_parser("new-run"); p.add_argument("source_case", metavar="case"); p.add_argument("--only", choices=("plaso", "disk"), required=True); p.add_argument("--by", required=True); p.set_defaults(run=new_run)
+    p = sub.add_parser("method"); p.add_argument("case"); p.add_argument("text"); p.set_defaults(run=method)
+    p = sub.add_parser("compare"); p.add_argument("cases", nargs="+", metavar="case"); p.add_argument("--json", metavar="FILE"); p.set_defaults(run=compare)
     p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
     p.add_argument("--hours", type=float, default=72); p.add_argument("--source", metavar="FOLDER"); p.set_defaults(run=agent)
     p = sub.add_parser("shut-off"); p.add_argument("case"); p.add_argument("name", nargs="?"); p.set_defaults(run=shut_off)
