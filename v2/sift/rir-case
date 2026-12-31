@@ -8,6 +8,7 @@
 #   sudo rir-case limit <name> <dollars>     change the limit of an open agent
 #   sudo rir-case stop [name]    one agent, or all of them and the case
 #   sudo rir-case list
+#   sudo rir-case resume      after a restart: evidence and model access again. Runs by itself at boot
 # One machine works on one case at a time. Several agents on that case can share it.
 set -euo pipefail
 umask 022
@@ -46,6 +47,14 @@ stop_agent() {
   rm -f "/etc/rir/agents/$1.env" "/etc/rir/keys/$login" "/etc/rir/logins/$login"
 }
 
+mount_case() {      # does nothing for a folder that is already there
+  local d options
+  for d in evidence exports; do
+    options=ro,nosuid,nodev,noexec; [ $d = evidence ] || options+=,actimeo=1
+    mountpoint -q /$d || mount -t nfs -o "$options" "$RIR_HOST_IP:$RIR_HOST_DATA/$d/$1" /$d || return 1
+  done
+}
+
 close_case() {
   umount /evidence 2>/dev/null || true
   umount /exports 2>/dev/null || true
@@ -56,6 +65,10 @@ command=${1:-}; shift || true
 case $command in
 list) echo "Case: $(cat /etc/rir/case 2>/dev/null || echo none)"
   for a in $(open_agents); do echo "  $(field "$a" RIR_NAME)  account $a  login $(field "$a" RIR_LOGIN)  model $(field "$a" RIR_MODEL)  effort $(field "$a" RIR_EFFORT)  limit \$$(field "$a" RIR_LIMIT_USD)"; done;;
+resume)
+  now=$(cat /etc/rir/case 2>/dev/null) || { echo "No case is open here"; exit 0; }
+  mount_case "$now" && apply_rules || fail "Can't reopen $now yet. Is the host at $RIR_HOST_IP up?" 1
+  echo "$now is open again";;
 limit)
   name=${1:?name}; money "${2:?dollars}"; account=$(cat /etc/rir/case 2>/dev/null)-$name
   [ -f "/etc/rir/agents/$account.env" ] || fail "$name has no open agent here"
@@ -119,11 +132,8 @@ PY
   if [ "$allowed" = local ] && [ $source_name = anthropic ]; then fail "$case_name is local-only, so its evidence can't go to Anthropic. Use --model ollama:NAME"; fi
   if [ $source_name = ollama ]; then context=$(python3 -I /opt/rir/check-ollama.py "http://$RIR_OLLAMA" "$model_name") || exit 1; fi
 
-  if [ -z "$now" ]; then
-    mount -t nfs -o ro,nosuid,nodev,noexec "$RIR_HOST_IP:$RIR_HOST_DATA/evidence/$case_name" /evidence
-    mount -t nfs -o ro,nosuid,nodev,noexec,actimeo=1 "$RIR_HOST_IP:$RIR_HOST_DATA/exports/$case_name" /exports || { close_case; fail "Can't mount the exports" 1; }
-    echo "$case_name" > /etc/rir/case
-  fi
+  mount_case "$case_name" || { [ -n "$now" ] || close_case; fail "Can't mount the case's evidence and exports from $RIR_HOST_IP" 1; }
+  echo "$case_name" > /etc/rir/case
   if ! id "$account" >/dev/null 2>&1; then
     for uid in $(seq 61000 61099); do getent passwd "$uid" >/dev/null || break; done
     ! getent passwd "$uid" >/dev/null || fail "No free agent account on this machine" 1
@@ -156,5 +166,5 @@ ENV
   echo "$account" > "/etc/rir/logins/$login"
   apply_rules || { stop_agent "$account"; apply_rules || true; [ -n "$others" ] || close_case; exit 1; }
   echo "$name's agent is open on $case_name. As $login, run: rir";;
-*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case limit <name> <dollars>, rir-case stop [name], or rir-case list";;
+*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case limit <name> <dollars>, rir-case stop [name], rir-case resume, or rir-case list";;
 esac

@@ -109,7 +109,10 @@ def flat(d: dict) -> dict:
             continue
         if not isinstance(v, str):
             v = json.dumps(v, sort_keys=True, ensure_ascii=False)
-        out[k.replace(".", "_")] = v[:ATTR_MAX]
+        k = k.replace(".", "_")
+        if len(k) > 150:                                   # no real field is called this, but an attacker's can be
+            k = k[:140] + "#" + hashlib.sha256(k.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        out[k] = v[:ATTR_MAX]
     return out
 
 

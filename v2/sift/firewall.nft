@@ -16,7 +16,9 @@ table inet rir {
   chain out {
     type filter hook output priority 0; policy accept;
     meta skuid != 61000-61099 accept
-    ct state established,related accept
+    # Only connections the agent opened itself. Without this, a port it listens on would answer anyone:
+    # Ubuntu's systemd is built without the part that SocketBindDeny needs, and ignores the setting.
+    ct direction original ct state established,related accept
     ip daddr @HOST@ tcp dport 8443 accept
     jump models
     counter log prefix "rir-blocked " limit rate 10/minute

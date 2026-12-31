@@ -387,10 +387,67 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Fix:** the file is read once: 0.06 seconds at 500, 0.42 at 3,000. The list runs in its own thread.
 - **Test:** none
 
+### RIR-101 A very long user name or field name still blocked a load (high)
+
+- **Seen:** RIR-085 covered `wildcard` fields only. A 40,000-character user name, or a `win.` field with a 9,000-character name, still got the record refused, and one refused record fails the whole host.
+- **Fix:** `keyword` values over 8,191 characters are kept and shown, but not indexed. Field names over 150 characters are shortened, with a hash.
+- **Remaining limit:** a case made before this keeps the old limit until it is made again.
+- **Test:** `test_long_names_never_refuse_a_record`. The stand-in now enforces both limits.
+
+### RIR-102 Docker looked for our images on Docker Hub (medium)
+
+- **Seen:** the first start printed `pull access denied` for `rocketir/ingest` and `rocketir/mcp`, then built them anyway.
+- **Risk:** nobody holds those names for us. If someone published images under them, a first start could have fetched theirs.
+- **Fix:** `pull_policy: never` on every image we build ourselves.
+- **Test:** started from no images, with and without `--build`
+
+### RIR-103 An agent could open a port that others could reach (medium)
+
+- **Seen:** a listener started inside the agent's space answered a connection from outside it, on Ubuntu 24.04.
+- **Cause:** `SocketBindDeny=any` in `rir-enter` needs systemd built with `BPF_FRAMEWORK`. Ubuntu 24.04 (systemd 255) is built without it and ignores the setting without a word.
+- **Fix:** the firewall accepts only connections the agent opened itself (`ct direction original`), so replies from a listener are dropped.
+- **Test:** `lab/test_agent_vm.sh`, before and after
+
+### RIR-104 After a restart the agent saw an empty evidence folder (high)
+
+- **Seen:** `/evidence` and `/exports` weren't mounted after a restart, and the model's firewall rule was gone. Stopping and starting the agent didn't mount them again, because the case still counted as open.
+- **Risk:** an agent could report that a file or a whole host has nothing in it.
+- **Fix:** `rir-case resume`, run at boot by `rir-resume.service`. `rir-case start` mounts what is missing, and `rir-enter` refuses to start without both folders.
+- **Test:** by hand, with a restart in the middle of a case
+
+### RIR-105 A teammate could support a finding without opening its records (medium)
+
+- **Seen:** `review_finding` accepted a record that only the finding's author had opened. A supporting review counts toward confirmation.
+- **Fix:** the reviewing agent must have been shown each cited record itself.
+- **Test:** `test_findings`
+
+### RIR-106 A script out of memory ended the whole agent (medium)
+
+- **Cause:** systemd stops the whole service when one of its programs is killed for memory, unless told otherwise. Loading 8 million events into a Python list is enough.
+- **Fix:** `OOMPolicy=continue` in `rir-enter`.
+- **Not confirmed:** the test machine here can't enforce memory limits. Try it on a real VM.
+
+### RIR-111 An agent could run a program taken from the evidence (high)
+
+- **Seen:** a program copied into the workspace, home folder or `/tmp` ran. The evidence share itself was already `noexec`, but a copy wasn't.
+- **Limits already in place:** no root, no network beyond the server and the model, and system folders are read-only.
+- **Fix:** `NoExecPaths` in `rir-enter` for every folder the agent can write to. Scripts still run through `python3` and `bash`.
+- **Remaining limit:** a script written to load a program straight into memory could get around this. It would still have no root and no network.
+- **Test:** `lab/test_agent_vm.sh`. Claude Code finished a 12-step scripted session with it on.
+
 ## Open
 
-**Single user first (project owner, 26 December 2026).** One investigator with one agent has to work well before anything is built for several.
-These wait until then: RIR-010, RIR-012, RIR-013, RIR-014, RIR-015, RIR-016, RIR-017, RIR-018, RIR-049. RIR-011 stays, because an agent faking its own review matters with one user too.
+**Several agents are now the goal (project owner, 31 December 2026).** This replaces "single user first" of 26 December. RIR-011, RIR-012, RIR-013, RIR-014, RIR-017 and RIR-049 move up. Sign-in and a web page (RIR-010, RIR-016, RIR-045) come last.
+
+### From the multi-agent and large-data test, 31 December 2026
+
+| Issue | Severity | Problem | Planned fix |
+|---|---|---|---|
+| RIR-107 | medium | A misspelled event field, such as `win.LogonTyp`, is accepted by `run_query` and returns `no_results`, which reads like evidence that nothing happened | Check `win.` and `log.` names against the index |
+| RIR-108 | high | An idle agent doesn't see a teammate's message until its investigator types something | A way to wake a waiting agent, with a limit on back-and-forth |
+| RIR-109 | medium | `export_dataset` stops at 2 million rows, and exports are JSONL. A plain Python pass over 8 million events took 32 seconds; DuckDB took 6 on the same file, and under a second once it was packed to Parquet | Compressed exports with a higher limit, and DuckDB on the agent machine |
+| RIR-112 | medium | An agent can't ask for a missing tool to be installed. Its programs folder is locked and it has no internet, so today a person has to notice and install it | A request with a reason, a yes in `rir-ok`, and an installer outside the agent that logs name, version and hash |
+| RIR-110 | high | Rules are the same for every case, apart from local-only. Scope, allowed tools, spending and what needs approval can't be set for one case and enforced | A policy file per case, enforced by the server and the agent machine |
 
 ### Proposed order of work, 27 December 2026
 
@@ -417,7 +474,7 @@ Order of work and reasons: [next-steps.md](next-steps.md).
 |---|---|---|---|
 | RIR-098 | low | A request that is started and never finished is held open. 200 of them were still open after 17 seconds, without slowing others | A time limit on unfinished requests |
 | RIR-099 | medium | The MCP server is one process and tops out at about 50 calls a second. Locks and counters live in its memory, so a second copy can't run beside it. All cases share one OpenSearch | Keep the board in a database, then run several workers; a fair share per case |
-| RIR-100 | high | `install-base.sh` was tested on clean systems, but `setup-sift.sh` has never run on a plain Ubuntu or Debian VM. The firewall, hooks and log shipping there are unproven | An automatic test that builds a VM and checks each guard |
+| RIR-100 | high | `setup-sift.sh` and its guards passed on plain Ubuntu 24.04, in a systemd container, on 31 December 2026. Three things need a real VM: the kernel's program log, the memory limit and a real NFS mount | Run `lab/test_agent_vm.sh` on a real VM, then automatically |
 
 ### From testing the cloud work, 27 December 2026
 

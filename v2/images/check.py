@@ -12,7 +12,7 @@ load.indices.create(index=INDEX, body=json.loads((Path(__file__).parent / "mappi
 load.indices.put_mapping(index=INDEX, body={"properties": {"log": {"type": "flat_object"}}})          # what a second load does
 docs = [{"@timestamp": "2026-01-01T00:00:00.123456+00:00", "image": "DC01.E01", "image_id": "x", "source": "plaso", "event_id": 4688,
          "channel": "Security", "user": "Admin", "proc_name": "CertUtil.exe", "src_ip": "203.0.113.9", "message": "a process was created",
-         "proc_cmd": r"C:\Windows\CertUtil.exe -urlcache *odd* " + "A" * 40000, "proc_group": "certutil.exe", "win": {"LogonType": "10", "Long": "B" * 8000}, "raw": "C" * 50000},
+         "proc_cmd": r"C:\Windows\CertUtil.exe -urlcache *odd* " + "A" * 40000, "proc_group": "certutil.exe", "win": {"LogonType": "10", "Long": "B" * 8000}, "raw": "C" * 50000, "provider": "D" * 40000},
         {"@timestamp": "2026-01-02T00:00:00+00:00", "image": "DC01.E01", "image_id": "x", "source": "plaso", "event_id": 1,
          "key_path": r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run", "proc_cmd": "notepad", "proc_group": "notepad.exe", "line_no": 7, "log": {"srcip": "10.0.0.5"}}]
 ok, failed = helpers.bulk(load, [{"_index": INDEX, "_id": str(i), **d} for i, d in enumerate(docs)], raise_on_error=False, refresh=True)

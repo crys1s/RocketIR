@@ -59,6 +59,23 @@ ExecStart=/usr/sbin/nft -f /etc/rir/firewall.nft
 WantedBy=multi-user.target
 UNIT
 
+# After a restart, an open case gets its evidence and model access back.
+cat > /etc/systemd/system/rir-resume.service <<'UNIT'
+[Unit]
+Description=Reopen the forensic case that was open before the restart
+After=network-online.target rir-firewall.service
+Wants=network-online.target
+ConditionPathExists=/etc/rir/case
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rir-case resume
+Restart=on-failure
+RestartSec=20
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 cat > /etc/systemd/system/rir-call-log.service <<'UNIT'
 [Unit]
 Description=Write down every tool call the forensic agents make
@@ -93,7 +110,7 @@ if [ -e /proc/sys/dev/tty/legacy_tiocsti ]; then echo 'dev.tty.legacy_tiocsti = 
 chown -R root:root /etc/rir /etc/claude-code /opt/rir
 chmod 644 /etc/rir/*.* /etc/claude-code/*.* /etc/systemd/system/rir-*.service /etc/rsyslog.d/30-rir.conf /etc/audit/rules.d/rir.rules
 systemctl daemon-reload
-systemctl enable -q rir-firewall rir-call-log
-systemctl restart rir-call-log rsyslog
+systemctl enable -q rir-firewall rir-resume rir-call-log
+systemctl restart rir-firewall rir-call-log rsyslog
 augenrules --load >/dev/null || echo "Audit rules load at the next boot" >&2
 echo "SIFT is ready. Take a clean snapshot now, then: sudo rir-case start <case> <name> --model ..."

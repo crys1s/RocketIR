@@ -32,6 +32,7 @@ services:
   accounts:
     build: {context: ., dockerfile: images/ingest.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
     image: rocketir/ingest
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     entrypoint: ["python", "/app/opensearch_accounts.py"]
     environment:
       OPENSEARCH_URL: https://opensearch:9200
@@ -48,6 +49,7 @@ services:
     restart: "no"
     profiles: [jobs]
     image: rocketir/ingest
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     environment:
       OPENSEARCH_URL: https://opensearch:9200
       OPENSEARCH_USER: rir_ingest
@@ -66,6 +68,7 @@ services:
     restart: "no"
     profiles: [jobs]
     image: rocketir/ingest
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     entrypoint: ["python", "/app/memory.py"]
     environment:
       OPENSEARCH_URL: https://opensearch:9200
@@ -85,6 +88,7 @@ services:
     profiles: [jobs]
     build: {context: ., dockerfile: images/report.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
     image: rocketir/report
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     volumes:
       - ${RIR_DATA}/findings:/findings:ro
       - ${RIR_DATA}/state:/state:ro
@@ -98,6 +102,7 @@ services:
   loader:
     <<: *hardened
     image: rocketir/ingest
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     entrypoint: ["python", "/app/loader.py"]
     environment:
       OPENSEARCH_URL: https://opensearch:9200
@@ -119,6 +124,7 @@ services:
     restart: "no"
     profiles: [jobs]
     image: rocketir/ingest
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     entrypoint: ["python", "/app/check.py"]
     environment:
       OPENSEARCH_URL: https://opensearch:9200
@@ -130,6 +136,7 @@ services:
     <<: *hardened
     build: {context: ., dockerfile: images/mcp.Dockerfile, args: {RIR_UID: "${RIR_UID}"}}
     image: rocketir/mcp
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     environment:
       OPENSEARCH_URL: https://opensearch:9200
       OPENSEARCH_USER: rir_read
@@ -156,6 +163,7 @@ services:
   logs:
     <<: *hardened
     image: rocketir/mcp
+    pull_policy: never          # built here. Never fetch a stranger's image of the same name
     command: ["python", "/receiver.py"]
     volumes:
       - ./logs/receiver.py:/receiver.py:ro

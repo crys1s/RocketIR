@@ -197,7 +197,8 @@ class Stub:
             elif t in ("long", "integer"): assert type(v) is int, (k, v)
             elif t == "ip": ipaddress.ip_address(v)
             elif t == "wildcard" and self.mapping[k].get("doc_values", True): assert len(v.encode()) <= 32766, k      # OpenSearch 3.5 refuses the whole record
-            elif t == "flat_object": assert all(type(x) is str and len(x.encode()) <= 32766 for x in v.values()), k
+            elif t == "keyword" and self.mapping[k].get("index", True) and len(v.encode("utf-16-le")) // 2 <= self.mapping[k].get("ignore_above", 1 << 31): assert len(v.encode()) <= 32766, k
+            elif t == "flat_object": assert all(type(x) is str and len(f"{k}.{k}.{n}={x}".encode()) <= 32766 for n, x in v.items()), k       # name and value count together
             else: assert type(v) is str, (k, v)
 
     def bulk(self, body):

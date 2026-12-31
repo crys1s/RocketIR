@@ -403,9 +403,12 @@ class T(unittest.TestCase):
         self.assertIn("Not confirmed", self.call("ask_to_log", id=fid, how_confirmed="checked the log")["note"])
         self.assertIn("lionel's finding", self.call("revise_finding", self.maya, **better)["note"])
         self.assertIn("own finding", self.call("review_finding", id=fid, verdict="support", reason="yes", refs=[ref])["note"])
+        self.assertIn("never opened", self.call("review_finding", self.maya, id=fid, verdict="support", reason="same one", refs=[ref])["note"])   # she hasn't looked
+        self.call("get_record", self.maya, ref=ref)
         self.assertEqual(self.call("review_finding", self.maya, id=fid, verdict="support", reason="same one", refs=[ref])["status"], "saved")
         self.assertIn("Not confirmed", self.call("ask_to_log", id=fid, how_confirmed="checked the log")["note"])   # agreement alone isn't enough
         other = self.call("process_executions", name="certutil.exe")["rows"][0]["ref"]
+        self.call("get_record", self.maya, ref=other)
         self.call("review_finding", self.maya, id=fid, verdict="support", reason="certutil ran right after", refs=[other])
         self.assertIn("Only lionel", self.call("ask_to_log", self.maya, id=fid, how_confirmed="checked the log")["note"])
         ask = lambda: self.call("ask_to_log", id=fid, how_confirmed="ruled out the admin's own IP")

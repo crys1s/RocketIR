@@ -7,6 +7,24 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 31 December 2026
+
+**The goal changed (project owner).** Several agents, with rules set for each case, that do most of the analysis with scripts on a machine lighter than SIFT. The plan is in [next-steps.md](next-steps.md).
+
+- A port that an agent opens can no longer be reached. Ubuntu 24.04 ignored the setting that should have stopped it (RIR-103).
+- After a restart, an open case gets its evidence and model access back by itself. `rir` won't start with an empty evidence folder (RIR-104).
+- Supporting a teammate's finding needs the agent to have opened the cited records itself (RIR-105).
+- An agent can no longer run a program it copied into its own folders, such as one taken from the evidence (RIR-111).
+- A script that runs out of memory should no longer end the whole agent (RIR-106, not yet confirmed on a real VM).
+- `lab/test_agent_vm.sh` tries to break each guard on an agent machine from inside the agent's space. `setup-sift.sh` now has a first pass on plain Ubuntu 24.04 (RIR-100).
+
+**To update an agent machine:** stop the case, copy the new `sift` folder, run `setup-sift.sh` again, then `sudo ./test_agent_vm.sh` with a made-up case open. On the host: `sudo docker compose up -d --build`.
+
+### 30 December 2026
+
+- A very long user name or field name no longer blocks a load (RIR-101).
+- Docker no longer looks online for the images we build ourselves (RIR-102).
+
 ### 29 December 2026: fixes from the MCP stress test
 
 The test and its results: [mcp-test-report-2026-12-29.md](mcp-test-report-2026-12-29.md). What comes next: [next-steps.md](next-steps.md).

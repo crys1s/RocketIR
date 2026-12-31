@@ -86,7 +86,27 @@ Four of the gaps share causes that small fixes won't reach. **None of these is b
 
 **What to keep:** plain files were easy to read and check by hand, and that has value as evidence. With A, keep an exported text copy that anyone can check with standard tools.
 
+## Several agents on one case: draft, 31 December 2026
+
+Goal: agents that share one case, with rules set for that case, doing most of the analysis with scripts on a light VM. **Not built, and waiting for approval.**
+
+**Works today**, tested with two agents on separate machines: messages, leads that only one agent can claim, shared findings, shared exports, and a script saved by one agent and run again by the other with the same output. Attempts to reach another case were refused.
+
+| Step | What | Issues |
+|---|---|---|
+| 1. Case rules | One policy file per case, written on the host: hosts and dates in scope, tools allowed, model and local-only, spending for the whole case, what needs a yes. The server and the agent machine enforce it; the agent can read it, not change it | RIR-110 |
+| 2. Teamwork | A lead agent splits the case into leads. Responders claim, work, share and check each other. A waiting agent wakes up for a message or a free lead, with a limit on back-and-forth | RIR-108 |
+| 3. Light VM with scripts | Plain Ubuntu or Debian, no desktop, The Sleuth Kit and DuckDB. Compressed exports for tens of millions of events | RIR-109, RIR-100 |
+| 3b. Tool requests | The agent asks for a tool and says why. After a yes in `rir-ok`, a separate installer adds it from the signed Ubuntu or Debian archive and logs it with the case | RIR-112 |
+| 4. Guard service | Change B above: holds each agent's key, gives the skeptic its own identity, freezes programs during a pause | RIR-011, RIR-013, RIR-042 |
+| 5. Case database | Change A above, before about 10 busy agents | RIR-049, RIR-099 |
+
+**Roadmap after a stable build**
+
+1. **Architect agent.** Tests additions and fixes problems on a deployment, on a copy with made-up data. It proposes changes, and a person approves them. It never gets access to real evidence.
+2. **Web page with single sign-on (last).** An investigator signs in with the organisation's identity provider and reaches only their own agent (RIR-010, RIR-016, RIR-045).
+
 ## Leave for later
 
 Sign-in for several investigators, signed approvals with personal keys, a review page in the browser, and encryption for the log receiver
-(RIR-010, RIR-012, RIR-014 to RIR-016, RIR-018, RIR-045). They matter once several people use it, and the project's rule is one investigator first.
+(RIR-010, RIR-012, RIR-014 to RIR-016, RIR-018, RIR-045). They matter once several people use it. See the roadmap above.

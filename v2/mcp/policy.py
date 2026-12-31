@@ -184,9 +184,9 @@ def answer(case: str, call: str) -> dict | None:
     return json.loads(gzip.decompress(path.read_bytes()))
 
 
-def shown_in(case: str, refs: set[str], tools: set[str]) -> dict[str, str]:
-    """The newest logged search that showed each record to an agent. Its audit id proves where the record came from."""
-    out, asked = {}, [x for x in log_lines(case) if x.get("event") == "asked" and x.get("tool") in tools]
+def shown_in(case: str, refs: set[str], tools: set[str], agent: str | None = None) -> dict[str, str]:
+    """The newest logged search that showed each record to an agent, or to this one agent. Its audit id proves where the record came from."""
+    out, asked = {}, [x for x in log_lines(case) if x.get("event") == "asked" and x.get("tool") in tools and agent in (None, x.get("agent"))]
     for x in reversed(asked):
         call = x["call"]
         if call not in _shown:

@@ -8,6 +8,8 @@ space=$(sed -n 's/^RIR_WORKSPACE=//p' "/etc/rir/agents/$account.env")
 # shellcheck disable=SC1091
 . /etc/rir/lab.env
 if [ "${1:-}" = stop ]; then systemctl stop "rir-$account" 2>/dev/null || true; echo "Your agent is stopped."; exit 0; fi
+# An empty folder would look like a case without evidence.
+for d in /evidence /exports; do mountpoint -q $d || { echo "$d isn't connected, so your agent would see no evidence. An administrator runs: rir-case resume" >&2; exit 2; }; done
 if systemctl is-active -q "rir-$account"; then
   echo "Your agent is already running in another terminal. If that terminal is gone, run: rir stop" >&2; exit 2; fi
 if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi
@@ -19,7 +21,11 @@ own=(
   -p ProtectSystem=strict -p "ReadWritePaths=$space /home/$account"
   -p "InaccessiblePaths=-/etc/rir/keys"
   -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p RestrictNamespaces=yes
-  -p SocketBindDeny=any                                      # no listening ports for a teammate to find
+  -p SocketBindDeny=any                                      # no listening ports. Ubuntu ignores this, so firewall.nft blocks them too
+  # Programs run only from the system folders, which the agent can't write to. Scripts still run through python3 or bash.
+  # Each writable folder is named exactly, because a parent folder alone doesn't cover it.
+  -p "NoExecPaths=$space /home/$account /tmp /dev/shm /evidence /exports"
+  -p OOMPolicy=continue                                      # a script that runs out of memory ends, not the whole agent
   -p MemoryMax="$RIR_MEMORY" -p TasksMax=1024 -p CPUQuota="$RIR_CPU"
 )
 exec systemd-run --quiet --collect --wait $io --unit="rir-$account" "${own[@]}" \

@@ -49,6 +49,13 @@ class LongValues(Base):
         self.assertNotEqual(self.run_it()["DC01.E01"]["status"], "failed")
         self.assertEqual([d["proc_cmd"] for d in self.stub.docs.values()], [long])
 
+    def test_long_names_never_refuse_a_record(self):
+        """An attacker also picks user names and field names. One refused record fails the whole host."""
+        self.image("DC01.E01"); self.timeline("DC01.jsonl.gz", [evtx(1, T0, 4688, data=data(NewProcessName="C:\\" + "p" * 40000 + ".exe", TargetUserName="u" * 40000)),
+            evtx(2, T0 + 1, 4688, data=data(**{"N" * 9000: "\U0001F600" * 9000, "SubjectUserName": "\u4e2d" * 20000}))]); self.storage("DC01.plaso", 2)
+        h = self.run_it()["DC01.E01"]; self.assertNotEqual(h["status"], "failed", h); self.assertEqual(len(self.stub.docs), 2)
+        self.assertTrue(all(len(k) <= 150 for d in self.stub.docs.values() for k in d["win"]))
+
     def test_an_older_case_still_loads(self):
         """OpenSearch refuses to change a field that exists, so only new fields are added."""
         m = json.loads((ingest.HERE / "mapping.json").read_text())["mappings"]["properties"]

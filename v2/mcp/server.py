@@ -1211,9 +1211,9 @@ def check_indicators(iocs: list[Indicator], texts: dict) -> list[dict]:
     return out
 
 
-def check_refs(refs: list[str], texts: dict | None = None, keep_for: str | None = None, runs: list[str] = ()) -> list[dict]:
+def check_refs(refs: list[str], texts: dict | None = None, keep_for: str | None = None, runs: list[str] = (), by: str | None = None) -> list[dict]:
     """Image, time, hash and audit id of each cited record. Refuses if any isn't in this case, or no agent was ever shown it.
-    With keep_for, the untouched original of each is stored with the case."""
+    With keep_for, the untouched original of each is stored with the case. With by, that agent must have opened them itself."""
     refs = list(dict.fromkeys(refs))
     if not refs:
         return []
@@ -1230,11 +1230,13 @@ def check_refs(refs: list[str], texts: dict | None = None, keep_for: str | None 
     if missing := [r for r in refs if r not in found]:
         raise Refused(f"Not in this case: {', '.join(missing[:10])}")
     case = caller()[0]
-    audit = policy.shown_in(case, set(refs), AFTER_GO_AHEAD)
+    audit = policy.shown_in(case, set(refs), AFTER_GO_AHEAD, by)
     for x in runs:                                                   # or a saved script printed it
         printed = board.get_run(case, x).get("stdout") or ""
         audit.update({r: x for r in refs if r not in audit and r in printed})
     if unseen := [r for r in refs if r not in audit]:
+        if by:
+            raise Refused(f"You never opened {', '.join(unseen[:5])} yourself. Look at it with get_record first; agreeing with a teammate isn't a check.")
         raise Refused(f"No logged search ever showed you {', '.join(unseen[:5])}. Open it with get_record, or cite the run that printed it, then try again.")
     if keep_for:
         folder = records.ROOT / case / "originals"
@@ -1353,7 +1355,7 @@ def review_finding(id: str, verdict: Literal["support", "dispute"], reason: Text
     """Support or dispute a teammate's draft after checking the evidence yourself. Cite the records you checked."""
     if not refs:
         raise Refused("Cite at least one record you checked.")
-    check_refs(refs)
+    check_refs(refs, by=caller()[1])
     board.review(id, verdict, reason, list(dict.fromkeys(refs)))
     return {"status": "saved", "id": id, "verdict": verdict}
 
