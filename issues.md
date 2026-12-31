@@ -442,6 +442,13 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** files in `/source` aren't registered or hashed by the server, and every agent given it sees all of it. Copies are limited only by the agent's rules, not by a quota. A share outlives a key that runs out until the next `agent` or `shut-off`; `health` reports it.
 - **Test:** `test_a_source_folder_is_shared_only_while_its_agents_are_live`. The SIFT side was checked in an Ubuntu 24.04 container with mounts and the firewall faked, including a hostile link left in the workspace
 
+### RIR-115 The agent stopped when its terminal closed (medium)
+
+- **Seen:** asked for by the investigator. A dropped SSH connection or a closed window ended a long investigation, and `rir` refused to join an agent that was running elsewhere.
+- **Fix:** `rir` opens a tmux session under the investigator's own login, around the locked-down agent, so the agent can't reach tmux and its limits are the same. `rir` again attaches to it and lets go of the old terminal. Problems are shown before tmux opens, and a crash stays on screen. Text from evidence can't set the clipboard through tmux.
+- **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
+- **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
+
 ### RIR-114 Runs couldn't be compared (medium)
 
 - **Seen:** when planning runs of one investigation on OpenSearch, `.plaso` and `.E01`. Tokens and cost were kept, but not how much text each command returned, why a call failed, or how a run worked. Nothing showed runs side by side, and a second run on the same case could read the first one's findings.

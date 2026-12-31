@@ -18,7 +18,7 @@ case $(dpkg --print-architecture) in amd64|arm64) ;; *) echo "Claude Code needs 
 export DEBIAN_FRONTEND=noninteractive
 get() { apt-get install -y -q --no-install-recommends "$@"; }
 apt-get update -q
-get ca-certificates curl gnupg sudo python3 procps nfs-common nftables auditd rsyslog sleuthkit acl
+get ca-certificates curl gnupg sudo python3 procps nfs-common nftables auditd rsyslog sleuthkit acl tmux
 
 # Claude Code from Anthropic's signed repository, so every account can run it. The key must be the published one:
 # https://code.claude.com/docs/en/setup
@@ -34,7 +34,7 @@ apt-get update -q
 get claude-code
 
 echo; bad=0
-for c in sudo nft fls icat rsyslogd auditctl augenrules mount.nfs python3 pkill claude; do      # what setup-sift.sh, rir-case and the agent call
+for c in sudo nft fls icat rsyslogd auditctl augenrules mount.nfs python3 pkill tmux claude; do      # what setup-sift.sh, rir-case and the agent call
   command -v "$c" >/dev/null || { echo "MISSING  $c" >&2; bad=1; }; done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "MISSING  Python 3.10 or newer" >&2; bad=1; }
 [ $bad = 0 ] || exit 1

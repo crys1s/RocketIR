@@ -40,6 +40,7 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 - After a restart, `/source` comes back with the rest of the case, and `rir` won't start without it (RIR-113).
 - `case.py health` names folders still shared after an agent's key ran out (RIR-113).
 - The agent's workspace has folders for copies, extracted files, scripts and output. It is linked as `~/<case>` for the investigator, who can read it but not change it (RIR-113).
+- `rir` starts the agent in tmux, so it goes on when a terminal or connection drops. `rir` again brings it back (RIR-115). An agent machine needs `sudo apt install tmux`, then `setup-sift.sh` again.
 - `case.py compare`: several runs side by side, with tokens, cost, time, failed calls, scripts, questions and the biggest outputs (RIR-114).
 - `case.py new-run`: a fresh case holding only the `.plaso` files or only the disk images of another case, with nothing loaded (RIR-114).
 - `case.py method`: a label for each run, shown in `compare` (RIR-114).

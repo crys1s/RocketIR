@@ -87,6 +87,10 @@ rir           # your agent (rir stop ends it)
 rir-ok        # in a second terminal: answer its questions, big log loads and findings
 ```
 
+The agent runs in tmux, so it goes on if your terminal or connection drops. `Ctrl-b d` leaves it running, and `rir` brings it back,
+from any terminal. Only `rir stop`, leaving Claude Code, or a restart of the machine ends it. After that, `rir --continue` picks up the
+last conversation. To select text with the mouse, hold Shift.
+
 When you want the report, on the host:
 
 ```bash

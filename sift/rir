@@ -1,3 +1,33 @@
 #!/bin/sh
-# Start your agent:  rir [claude|codex] [arguments for it]      Stop it:  rir stop
-exec sudo -n /usr/local/sbin/rir-enter "$@"
+# Start your agent, or come back to it:  rir [claude|codex] [arguments for it]      Stop it:  rir stop
+# It runs in tmux under your own login, so it goes on when your terminal or connection drops. Ctrl-b d leaves it running.
+enter() { sudo -n /usr/local/sbin/rir-enter "$@"; }
+mux() { tmux -u -L rir -f /etc/rir/tmux.conf "$@"; }
+close() {                                              # and wait until it is gone: a new session can't start on one that is still ending
+  old=$(mux display-message -p '#{pid}' 2>/dev/null) || return 0
+  mux kill-server 2>/dev/null; n=0
+  while kill -0 "$old" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+}
+
+case ${1:-} in
+--inside) shift; enter "$@" && exit; code=$?          # in the tmux window: keep an error on screen
+  printf '\nYour agent ended (exit code %s). Press Enter to close.' "$code"; read -r _; exit "$code";;
+stop) enter stop; code=$?; close; exit $code;;
+esac
+direct=no; [ -t 0 ] && [ -t 1 ] || direct=yes
+for a in "$@"; do case $a in -p|--print|-h|--help|-v|--version) direct=yes;; esac; done       # prints and ends, so there is nothing to come back to
+[ $direct = no ] || { enter "$@"; exit; }
+command -v tmux >/dev/null || { echo "tmux is missing, so your agent stops if this terminal closes. An administrator runs: sudo apt install tmux" >&2; enter "$@"; exit; }
+case ${TMUX:-} in */rir,*) echo "You are already in your agent's tmux session." >&2; exit 2;; esac
+
+enter check; state=$?                                  # 0 ready to start, 3 running, anything else is a problem it has explained
+infocmp >/dev/null 2>&1 || export TERM=xterm-256color    # a terminal this machine doesn't know
+unset TMUX
+if [ $state = 3 ]; then
+  mux has-session -t =rir 2>/dev/null || { echo "Your agent is running, but not in tmux. If its terminal is gone, run: rir stop" >&2; exit 2; }
+  [ $# = 0 ] || echo "Your agent is already running, so these arguments are ignored: $*" >&2
+  exec tmux -u -L rir attach-session -d -t =rir        # -d: a terminal that was cut off lets go of it
+fi
+[ $state = 0 ] || exit $state
+close                                                  # an ended agent's window may still be waiting for Enter
+exec tmux -u -L rir -f /etc/rir/tmux.conf new-session -s rir "$0" --inside "$@"

@@ -8,8 +8,10 @@ space=$(sed -n 's/^RIR_WORKSPACE=//p' "/etc/rir/agents/$account.env")
 # shellcheck disable=SC1091
 . /etc/rir/lab.env
 if [ "${1:-}" = stop ]; then systemctl stop "rir-$account" 2>/dev/null || true; echo "Your agent is stopped."; exit 0; fi
+if [ "${1:-}" = check ] && systemctl is-active -q "rir-$account"; then exit 3; fi      # rir asks this before it opens tmux
 # An empty folder would look like a case without evidence.
-for d in /evidence /exports $([ ! -f /etc/rir/source ] || echo /source); do mountpoint -q $d || { echo "$d isn't connected, so your agent would see no evidence. An administrator runs: rir-case resume" >&2; exit 2; }; done
+for d in /evidence /exports $([ ! -f /etc/rir/source ] || echo /source); do mountpoint -q "$d" || { echo "$d isn't connected, so your agent would see no evidence. An administrator runs: rir-case resume" >&2; exit 2; }; done
+[ "${1:-}" != check ] || exit 0
 if systemctl is-active -q "rir-$account"; then
   echo "Your agent is already running in another terminal. If that terminal is gone, run: rir stop" >&2; exit 2; fi
 if [ -t 0 ] && [ -t 1 ]; then io=--pty; else io=--pipe; fi

@@ -64,6 +64,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-096 | After 13 months every agent would have lost the server, with no simple way to renew it | Setup renews it, and a health check warns you first |
 | RIR-097 | The server kept opening new connections to the database under load | It reuses them |
 | RIR-113 | The agent couldn't work on copies of evidence, and you couldn't see its files | It has its own work folders, linked in your home folder for you to read, and can share one read-only evidence source |
+| RIR-115 | The agent stopped if your terminal closed or the connection dropped | It keeps running. Type `rir` to come back to it |
 | RIR-114 | You couldn't compare two runs of the same investigation | One command shows tokens, cost, time, failures and biggest outputs side by side |
 | RIR-112 | There was no way to give an agent a tool it needed | It asks you, and an administrator installs it with one command |
 | RIR-023 | The case board got slow with thousands of findings | It stays fast |
