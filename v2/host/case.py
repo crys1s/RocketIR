@@ -3,7 +3,8 @@
 
   case.py new       "<what happened, in a few words>" --by NAME [--about TEXT] [--local-only]   open a case; prints its number
   case.py cases                                          list cases
-  case.py agent     <case> <name> --vm IP [--hours 72]   give an investigator an agent (keys shown once)
+  case.py agent     <case> <name> --vm IP [--hours 72] [--source FOLDER]   give an investigator an agent (keys shown once)
+                                                         and share FOLDER with it, read-only. "none" stops sharing it
   case.py agents    <case>                               who is on a case
   case.py shut-off  <case> [name]                        end one agent's access, or everyone's
   case.py logs      <case>                               other logs: how each was read, and by whom
@@ -62,17 +63,43 @@ def live(tokens: dict) -> dict:
     return {k: v for k, v in tokens.items() if v["expires"] > time.time()}
 
 
+PRIVATE = ("/etc", "/root", "/boot", "/dev", "/proc", "/sys", "/run", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var")
+
+
+def source_folder(text: str) -> str:
+    """Check a folder before it is shared with an agent's machine. Returns its real path."""
+    path, data = Path(text), data_dir().resolve()
+    if not path.is_absolute() or not path.is_dir():
+        sys.exit(f"--source must be the full path of a folder on this computer: {text}")
+    path = path.resolve()                                        # a link must not hide where it really points
+    if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(path)):
+        sys.exit(f"Can't share {path}: use only letters, digits, dots, dashes and underscores in the path, no spaces")
+    if path == data or data in path.parents or path in data.parents:
+        sys.exit(f"Can't share {path}: it holds, or is part of, RocketIR's own data and keys in {data}")
+    if len(path.parts) < 3 or any(path == Path(x) or Path(x) in path.parents for x in PRIVATE) or path.parts[1] == "home" and len(path.parts) < 4:
+        sys.exit(f"Can't share {path}: it is a system folder, a whole home folder or a top-level folder. Name the evidence folder itself")
+    if closed := next((p for p in (path, *path.parents) if not p.stat().st_mode & 0o001), None):
+        print(f"Warning: other users can't open {closed}, so the agent may see nothing in the source", file=sys.stderr)
+    return str(path)
+
+
+def shares(tokens: dict) -> list[str]:
+    """What should be shared now: each case's own folders and its source, with the machines of its live agents only."""
+    who, cases = collections.defaultdict(set), load(data_dir() / "secrets/cases.json")
+    for t in live(tokens).values():
+        if t["vm"] != "any":
+            for path in (f"{data_dir()}/evidence/{t['case']}", f"{data_dir()}/exports/{t['case']}", cases.get(t["case"], {}).get("source")):
+                if path:
+                    who[path].add(t["vm"])                       # two cases may use one source, so it is listed once
+    # subtree_check stops a machine from guessing its way to another case's folder.
+    return [f"{path} " + " ".join(f"{ip}(ro,root_squash,subtree_check)" for ip in sorted(ips)) for path, ips in sorted(who.items())]
+
+
 def share_folders(tokens: dict) -> None:
     """Let each machine mount only the cases its agents work on."""
     if not NFS.exists():
         return
-    who = collections.defaultdict(set)
-    for t in live(tokens).values():
-        if t["vm"] != "any":
-            who[t["case"]].add(t["vm"])
-    # subtree_check stops a machine from guessing its way to another case's folder.
-    NFS.write_text("".join(f"{data_dir()}/{d}/{case} " + " ".join(f"{ip}(ro,root_squash,subtree_check)" for ip in sorted(ips)) + "\n"
-                           for case, ips in sorted(who.items()) for d in ("evidence", "exports")))
+    NFS.write_text("".join(x + "\n" for x in shares(tokens)))
     if shutil.which("exportfs"):
         subprocess.run(["exportfs", "-ra"], check=True)
 
@@ -109,6 +136,12 @@ def agent(a):
     if a.vm != "any":
         IPv4Address(a.vm)
     case, keys = known(a.case), {"agent": "rir_" + secrets.token_urlsafe(32), "investigator": "rik_" + secrets.token_urlsafe(32)}
+    if a.source:
+        if a.source != "none" and (a.vm == "any" or not NFS.exists()):
+            sys.exit("--source needs the agent machine's own address in --vm" if a.vm == "any" else f"Sharing is off on this computer: {NFS} is missing. Run host/setup-host.sh without --no-nfs")
+        folder = None if a.source == "none" else source_folder(a.source)
+        with change(data_dir() / "secrets/cases.json") as cases:
+            cases[a.case]["source"] = case["source"] = folder
     with change(data_dir() / "secrets/mcp/tokens.json") as tokens:
         for k in [k for k, t in tokens.items() if t["expires"] < time.time() or (t["case"], t["name"]) == (a.case, a.name)]:
             del tokens[k]                                      # one live identity per investigator per case
@@ -117,7 +150,9 @@ def agent(a):
                 "case": a.case, "name": a.name, "role": role, "vm": a.vm, "local_only": case["local_only"],
                 "expires": time.time() + a.hours * 3600}
         share_folders(tokens)
-    print(f"Agent token:      {keys['agent']}\nInvestigator key: {keys['investigator']}")
+    print(f"Agent token:      {keys['agent']}\nInvestigator key: {keys['investigator']}", flush=True)
+    source = f" --source {case['source']}" if case.get("source") and a.vm != "any" and NFS.exists() else ""
+    print(f"\nOn the agent's machine, with the model you want:\n  sudo rir-case start {a.case} {a.name} --model anthropic{source}", file=sys.stderr)      # apart from the keys, for scripts that read them
 
 
 def shut_off(a):
@@ -454,6 +489,8 @@ def health(a):
     for path in sorted(root.glob("state/ir-*/logs.json")):
         if any(v.get("status") == "loading" for v in load(path).values()) and time.time() - path.stat().st_mtime > 6 * 3600:
             bad.append(f"{path.parent.name}: a log has been loading for over 6 hours with no news")
+    if NFS.exists() and (old := set(NFS.read_text().splitlines()) - set(shares(load(root / "secrets/mcp/tokens.json")))):
+        bad += [f"Still shared after its agent's key ran out: {x.split()[0]}. Run case.py shut-off for that case." for x in sorted(old)]
     refused = root / "audit/refused-sign-ins.jsonl"
     day = [r for r in lines(refused) if time.time() - datetime.fromisoformat(r["at"]).timestamp() < 86400]
     print(f"Refused sign-ins, last 24 hours: {len(day)}")
@@ -495,7 +532,7 @@ def main() -> int:
     sub.add_parser("health").set_defaults(run=health)
     sub.add_parser("cases").set_defaults(run=lambda a: [print(f"{k}  {v['title']}{'  [local only]' if v['local_only'] else ''}") for k, v in load(data_dir() / "secrets/cases.json").items()])
     p = sub.add_parser("agent"); p.add_argument("case"); p.add_argument("name"); p.add_argument("--vm", required=True, help="the SIFT machine's IP")
-    p.add_argument("--hours", type=float, default=72); p.set_defaults(run=agent)
+    p.add_argument("--hours", type=float, default=72); p.add_argument("--source", metavar="FOLDER"); p.set_defaults(run=agent)
     p = sub.add_parser("shut-off"); p.add_argument("case"); p.add_argument("name", nargs="?"); p.set_defaults(run=shut_off)
     for c, f in (("agents", agents), ("logs", logs), ("questions", questions), ("findings", findings), ("usage", usage), ("crosscheck", crosscheck)):
         p = sub.add_parser(c); p.add_argument("case"); p.set_defaults(run=f)

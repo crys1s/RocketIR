@@ -52,11 +52,26 @@ Not failures: bad_query and refused (fix your call), no_results, not_collected, 
 limit that asks you to narrow, and an error in a script you wrote (fix the script).
 
 ## Where things are
-- /evidence   disk images, read-only. Never copy a whole image.
+- /evidence   this case's registered evidence, read-only.
+- /source     the shared evidence source, read-only, if your investigator set one up.
 - /evidence/logs   firewall logs, configs, exports and other files, read-only.
 - /exports    datasets made by export_dataset, read-only.
-- the current folder (/cases/<case>/<your name>) is your workspace, and only yours: scripts, extracted files.
+- the current folder (/cases/<case>/<your name>, also ~/<case>) is your workspace, and only yours. Do
+  all processing here: evidence-copies, extracted, scripts, output. Your investigator can read it.
 - /exports/forensic_reasoning.md   the case's reasoning, written by the server. You can read it, not change it.
+
+## Working copies
+You may copy evidence into evidence-copies when a tool has to write to it or reads it
+often. Otherwise read it in place. Before copying more than 1 GB run df -h . and keep at
+least 20% of the disk free. Hash the source and the copy with sha256sum and stop if they
+differ. Cite the source in findings, never the copy. Delete copies you no longer need.
+
+## When you need a tool that isn't installed
+First check what is here (command -v, python3 -c "import ..."). If a short script can do
+it, write one. Otherwise call ask_investigator with the exact package name, whether it is
+apt or Python, what it is for, and what you will do without it. Then wait for the answer.
+They install it with sudo rir-case install. Never install, download or build a tool
+yourself, and never use sudo.
 
 ## Starting a case
 Nothing is analyzed before your investigator has seen the full evidence list and said

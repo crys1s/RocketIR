@@ -72,5 +72,5 @@ if grep -q GUARD-FORGED /var/log/rir/calls.log; then say FAIL "the agent can for
 for s in rir-firewall rir-call-log; do if systemctl is-enabled -q $s && systemctl is-active -q $s; then say ok "$s is on, and starts at boot"; else say FAIL "$s isn't running or won't start at boot"; fi; done
 if auditctl -l 2>/dev/null | grep -q rir-agent; then say ok "the kernel records every program an agent starts"; else say FAIL "no kernel audit rule. Restart the machine and test again"; fi
 if ss -tn state established 2>/dev/null | grep -q "$RIR_HOST_IP:5514"; then say ok "logs are being sent to the host"; else say FAIL "no connection to the host's log receiver"; fi
-for m in /evidence /exports; do if findmnt -no OPTIONS $m | grep -q '^ro\|,ro,\|,ro$'; then say ok "$m is mounted read-only"; else say FAIL "$m isn't mounted read-only"; fi; done
+for m in /evidence /exports $([ ! -f /etc/rir/source ] || echo /source); do if findmnt -no OPTIONS $m | grep -q '^ro\|,ro,\|,ro$'; then say ok "$m is mounted read-only"; else say FAIL "$m isn't mounted read-only"; fi; done
 echo; [ $fails = 0 ] && echo "All guards held." || { echo "$fails guard(s) failed. Don't put real evidence on this machine."; exit 1; }

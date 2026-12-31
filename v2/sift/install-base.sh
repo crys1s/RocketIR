@@ -18,7 +18,7 @@ case $(dpkg --print-architecture) in amd64|arm64) ;; *) echo "Claude Code needs 
 export DEBIAN_FRONTEND=noninteractive
 get() { apt-get install -y -q --no-install-recommends "$@"; }
 apt-get update -q
-get ca-certificates curl gnupg sudo python3 procps nfs-common nftables auditd rsyslog sleuthkit
+get ca-certificates curl gnupg sudo python3 procps nfs-common nftables auditd rsyslog sleuthkit acl
 
 # Claude Code from Anthropic's signed repository, so every account can run it. The key must be the published one:
 # https://code.claude.com/docs/en/setup

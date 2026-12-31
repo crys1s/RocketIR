@@ -63,6 +63,8 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-095 | Failed sign-ins weren't kept | They are logged, without the key |
 | RIR-096 | After 13 months every agent would have lost the server, with no simple way to renew it | Setup renews it, and a health check warns you first |
 | RIR-097 | The server kept opening new connections to the database under load | It reuses them |
+| RIR-113 | The agent couldn't work on copies of evidence, and you couldn't see its files | It has its own work folders, linked in your home folder for you to read, and can share one read-only evidence source |
+| RIR-112 | There was no way to give an agent a tool it needed | It asks you, and an administrator installs it with one command |
 | RIR-023 | The case board got slow with thousands of findings | It stays fast |
 | RIR-101 | One very long user name could still stop a whole computer from loading | It loads |
 | RIR-102 | The first start showed errors, because Docker looked online for images we build ourselves | It only builds them, and never fetches a stranger's |
@@ -142,7 +144,6 @@ protect the agent and approvals, make a numbered release, then prove it on real 
 | RIR-107 | A misspelled field name gives "nothing found" instead of an error |
 | RIR-108 | An idle agent doesn't notice a teammate's message until a person types something |
 | RIR-109 | Very large exports are limited and slow to work with |
-| RIR-112 | An agent has no proper way to ask for a missing tool |
 | RIR-110 | Rules can't be set for one case |
 
 **Later, when several people or agents use it**

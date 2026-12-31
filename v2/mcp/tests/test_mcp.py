@@ -764,6 +764,34 @@ class T(unittest.TestCase):
         nfs = (D / "nfs").read_text(); self.assertIn(f"{D}/evidence/{LAB} 127.0.0.1(ro,root_squash,subtree_check)\n", nfs)
         run("shut-off", GONE); self.assertNotIn(GONE, (D / "nfs").read_text())
 
+    def test_a_source_folder_is_shared_only_while_its_agents_are_live(self):
+        def case(*args):
+            r = subprocess.run([*CASE, *args], capture_output=True, text=True); return r.returncode, r.stdout, r.stderr
+        shared = lambda: [x for x in (D / "nfs").read_text().splitlines() if x.startswith(f"{D}-src/")]
+        src = Path(f"{D}-src"); self.addCleanup(shutil.rmtree, src, True)
+        for d in ("one", "two", "a b"):
+            (src / d).mkdir(parents=True)
+        (src / "link").symlink_to(D / "secrets")
+        for who in ("ann", "bob"):
+            self.addCleanup(run, "shut-off", OTHER, who)
+        code, out, err = case("agent", OTHER, "ann", "--vm", "10.9.0.1", "--source", str(src / "one"))
+        self.assertEqual(code, 0, err); self.assertIn(f"rir-case start {OTHER} ann --model anthropic --source {src}/one", err)
+        self.assertEqual(shared(), [f"{src}/one 10.9.0.1(ro,root_squash,subtree_check)"])
+        self.assertIn(f"--source {src}/one", case("agent", OTHER, "bob", "--vm", "10.9.0.2")[2])                # remembered for the case
+        self.assertEqual(shared(), [f"{src}/one 10.9.0.1(ro,root_squash,subtree_check) 10.9.0.2(ro,root_squash,subtree_check)"])
+        before = ((D / "nfs").read_text(), (D / "secrets/mcp/tokens.json").read_text(), (D / "secrets/cases.json").read_text())
+        for bad in ("/", "/etc", "/home", "/var/log", "relative", str(src / "missing"), str(src / "a b"), str(D), str(D / "secrets"), str(D.parent), str(src / "link")):
+            code, out, err = case("agent", OTHER, "eve", "--vm", "10.9.0.3", "--source", bad)
+            self.assertNotEqual(code, 0, bad); self.assertNotIn("rir_", out); self.assertNotIn("Traceback", err)
+        self.assertNotEqual(case("agent", OTHER, "eve", "--vm", "any", "--source", str(src / "one"))[0], 0)
+        self.assertEqual(before, ((D / "nfs").read_text(), (D / "secrets/mcp/tokens.json").read_text(), (D / "secrets/cases.json").read_text()))
+        run("shut-off", OTHER, "ann"); self.assertEqual(shared(), [f"{src}/one 10.9.0.2(ro,root_squash,subtree_check)"])
+        case("agent", OTHER, "bob", "--vm", "10.9.0.2", "--source", str(src / "two")); self.assertEqual(shared(), [f"{src}/two 10.9.0.2(ro,root_squash,subtree_check)"])
+        case("agent", OTHER, "bob", "--vm", "10.9.0.2", "--source", "none"); self.assertEqual(shared(), [])
+        case("agent", OTHER, "bob", "--vm", "10.9.0.2", "--hours", "0.0001", "--source", str(src / "two")); time.sleep(0.6)
+        self.assertIn(f"Still shared after its agent's key ran out: {src}/two", case("health")[1])
+        run("shut-off", OTHER, "bob"); self.assertEqual(shared(), []); self.assertNotIn("Still shared", case("health")[1])
+
     def test_odd_characters_and_half_written_entries(self):
         tok, _ = keys(name="odd"); self.addCleanup(run, "shut-off", LAB, "odd")
         odd = "Who made inv\u2028oi\u0085ce.exe on this host?"

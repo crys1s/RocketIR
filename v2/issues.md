@@ -435,6 +435,21 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limit:** a script written to load a program straight into memory could get around this. It would still have no root and no network.
 - **Test:** `lab/test_agent_vm.sh`. Claude Code finished a 12-step scripted session with it on.
 
+### RIR-113 An agent had nowhere agreed to work on copies, and its investigator couldn't see its files (medium)
+
+- **Seen:** when planning a comparison of agents on OpenSearch, `.plaso` and `.E01`. The rules forbade copying an image, the workspace was closed to the investigator, and each case had its own evidence share.
+- **Fix:** `case.py agent --source` shares a folder with that machine for as long as an agent there is live, and `rir-case start --source` mounts it read-only at `/source`. After a restart it is mounted again, and an agent won't start without it. The workspace has set folders, a link in the investigator's home, and read access for them alone.
+- **Remaining limits:** files in `/source` aren't registered or hashed by the server, and every agent given it sees all of it. Copies are limited only by the agent's rules, not by a quota. A share outlives a key that runs out until the next `agent` or `shut-off`; `health` reports it.
+- **Test:** `test_a_source_folder_is_shared_only_while_its_agents_are_live`. The SIFT side was checked in an Ubuntu 24.04 container with mounts and the firewall faked, including a hostile link left in the workspace
+
+### RIR-112 No way to give an agent a tool it needs (medium)
+
+- **Seen:** an agent has no internet and no `sudo`, and its rules didn't say how to ask.
+- **Fix:** it asks with `ask_investigator`, and an administrator runs `rir-case install`, which shows what changes and asks first. Python packages must be ready-built, so no package code runs as root during the install.
+- **Still planned:** a yes in `rir-ok` that starts the install, and a record of name, version and hash with the case. Today the install is only in the machine's own log.
+- **Difference from the first plan:** that allowed signed Ubuntu or Debian packages only. Python packages from PyPI are allowed too, because the event log and registry parsers tried came from there.
+- **Test:** none kept. Checked as for RIR-113
+
 ## Open
 
 **Several agents are now the goal (project owner, 31 December 2026).** This replaces "single user first" of 26 December. RIR-011, RIR-012, RIR-013, RIR-014, RIR-017 and RIR-049 move up. Sign-in and a web page (RIR-010, RIR-016, RIR-045) come last.
@@ -446,7 +461,6 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 | RIR-107 | medium | A misspelled event field, such as `win.LogonTyp`, is accepted by `run_query` and returns `no_results`, which reads like evidence that nothing happened | Check `win.` and `log.` names against the index |
 | RIR-108 | high | An idle agent doesn't see a teammate's message until its investigator types something | A way to wake a waiting agent, with a limit on back-and-forth |
 | RIR-109 | medium | `export_dataset` stops at 2 million rows, and exports are JSONL. A plain Python pass over 8 million events took 32 seconds; DuckDB took 6 on the same file, and under a second once it was packed to Parquet | Compressed exports with a higher limit, and DuckDB on the agent machine |
-| RIR-112 | medium | An agent can't ask for a missing tool to be installed. Its programs folder is locked and it has no internet, so today a person has to notice and install it | A request with a reason, a yes in `rir-ok`, and an installer outside the agent that logs name, version and hash |
 | RIR-110 | high | Rules are the same for every case, apart from local-only. Scope, allowed tools, spending and what needs approval can't be set for one case and enforced | A policy file per case, enforced by the server and the agent machine |
 
 ### Proposed order of work, 27 December 2026

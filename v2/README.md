@@ -106,6 +106,7 @@ the model behind each finding.
 | `--model anthropic:NAME` | `claude-opus-5-6` | The Claude model |
 | `--effort LEVEL` | `high` | low, medium, high, xhigh or max |
 | `--limit DOLLARS` | 25 | Most it may spend on the case. 0 is no limit |
+| `--source /path` | none | A folder this host shares, shown read-only to the agent at `/source` |
 
 At 90% of the limit, searches and scripts stop and only writing up is allowed. At the limit the session ends, usually within a reply or
 two of it. To raise it: `sudo rir-case limit lionel 40`. Costs are list prices from `sift/prices.json`, so your invoice is the real
@@ -113,6 +114,31 @@ figure. Set a limit in the Claude Console as well. A model on your own Ollama se
 
 When the case ends, run `sudo rir-case stop` on SIFT and `sudo host/case.py shut-off ir-2026-0001` on the host. Save
 `/cases` and restore the snapshot.
+
+### The agent's workspace, a shared source and new tools
+
+- **Workspace:** each agent works in `/cases/<case>/<name>`, with folders for evidence copies, extracted files, scripts and output.
+  It is linked as `~/<case>` in the investigator's home folder, where they can read everything and change nothing.
+- **Copies:** the agent may copy evidence there to work on. It must check free space first and compare hashes, and it cites the original.
+- **A source folder for each case:** name it when you make the agent's key. The host shares it, read-only, with that machine alone,
+  and prints the command to run on SIFT, where it appears at `/source`:
+
+```bash
+sudo host/case.py agent ir-2026-0001 lionel --vm 10.0.20.15 --source /data/greendale/evidence     # on the host
+sudo rir-case start ir-2026-0001 lionel --model anthropic --source /data/greendale/evidence       # on SIFT
+```
+
+  - The case remembers its source, so later agents on it get the same one. `--source none` stops sharing it.
+  - `shut-off` ends the share with the agent. If a key simply runs out, the share stays until the next `agent` or `shut-off`;
+    `case.py health` says so.
+  - System folders, whole home folders and RocketIR's own data are refused. The path can't contain spaces.
+  - Files there aren't registered or hashed by RocketIR, and every agent on the case sees all of them.
+- **New tools:** the agent can't install anything. It asks in `rir-ok`, and an administrator installs it, after seeing what changes:
+
+```bash
+sudo rir-case install tree                     # from the machine's apt sources
+sudo rir-case install --python evtx regipy     # ready-built Python packages only; restart the agent afterwards
+```
 
 ### Ways to get evidence in
 

@@ -7,6 +7,7 @@ case ${1:-} in claude|codex) agent=$1; shift;; esac
 . "/etc/rir/agents/$(id -un).env"
 cd "$RIR_WORKSPACE"
 export RIR_TOKEN NODE_EXTRA_CA_CERTS=/etc/rir/ca.crt SSL_CERT_FILE=/etc/rir/ca-bundle.crt
+if [ -x /opt/rir-tools/bin/python3 ]; then export PATH=/opt/rir-tools/bin:$PATH; fi      # Python packages an administrator installed for it
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
 export BASH_MAX_OUTPUT_LENGTH=10000      # longer output is saved to a file, and the agent sees its first 2 KB
 

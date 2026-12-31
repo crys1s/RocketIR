@@ -97,7 +97,7 @@ Goal: agents that share one case, with rules set for that case, doing most of th
 | 1. Case rules | One policy file per case, written on the host: hosts and dates in scope, tools allowed, model and local-only, spending for the whole case, what needs a yes. The server and the agent machine enforce it; the agent can read it, not change it | RIR-110 |
 | 2. Teamwork | A lead agent splits the case into leads. Responders claim, work, share and check each other. A waiting agent wakes up for a message or a free lead, with a limit on back-and-forth | RIR-108 |
 | 3. Light VM with scripts | Plain Ubuntu or Debian, no desktop, The Sleuth Kit and DuckDB. Compressed exports for tens of millions of events | RIR-109, RIR-100 |
-| 3b. Tool requests | The agent asks for a tool and says why. After a yes in `rir-ok`, a separate installer adds it from the signed Ubuntu or Debian archive and logs it with the case | RIR-112 |
+| 3b. Tool requests | The agent asks for a tool and says why. After a yes in `rir-ok`, a separate installer adds it from the signed Ubuntu or Debian archive and logs it with the case. A first version, `rir-case install`, is run by hand | RIR-112 |
 | 4. Guard service | Change B above: holds each agent's key, gives the skeptic its own identity, freezes programs during a pause | RIR-011, RIR-013, RIR-042 |
 | 5. Case database | Change A above, before about 10 busy agents | RIR-049, RIR-099 |
 

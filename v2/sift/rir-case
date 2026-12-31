@@ -5,6 +5,9 @@
 #        [--login ACCOUNT]      the investigator's Linux account, if it isn't <name>
 #        [--effort high]        low, medium, high, xhigh or max
 #        [--limit 25]           most it may spend on the case, in dollars. 0 is no limit. Local models cost nothing
+#        [--source /path]       a folder the container host shares, read-only, as the agent's evidence source. It appears at /source
+#   sudo rir-case install <package>...            install a tool the agent asked for, from this machine's apt sources
+#   sudo rir-case install --python <package>...   the same for a Python package
 #   sudo rir-case limit <name> <dollars>     change the limit of an open agent
 #   sudo rir-case stop [name]    one agent, or all of them and the case
 #   sudo rir-case list
@@ -53,16 +56,33 @@ mount_case() {      # does nothing for a folder that is already there
     options=ro,nosuid,nodev,noexec; [ $d = evidence ] || options+=,actimeo=1
     mountpoint -q /$d || mount -t nfs -o "$options" "$RIR_HOST_IP:$RIR_HOST_DATA/$d/$1" /$d || return 1
   done
+  d=$(cat /etc/rir/source 2>/dev/null) || return 0
+  mountpoint -q /source || mount -t nfs -o ro,nosuid,nodev,noexec "$RIR_HOST_IP:$d" /source
 }
 
 close_case() {
   umount /evidence 2>/dev/null || true
   umount /exports 2>/dev/null || true
-  rm -f /etc/rir/case
+  umount /source 2>/dev/null || true
+  rm -f /etc/rir/case /etc/rir/source
 }
 
 command=${1:-}; shift || true
 case $command in
+install)
+  python=no; [ "${1:-}" != --python ] || { python=yes; shift; }
+  [ $# -gt 0 ] || fail "Name at least one package"
+  for p in "$@"; do [[ $p =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*(==[A-Za-z0-9.]+)?$ ]] || fail "Not a package name: $p"; done
+  if [ $python = yes ]; then what="Python package(s) $*, from pypi.org, into /opt/rir-tools"
+  else what="$*"; apt-get install -s -q --no-install-recommends -- "$@" | grep -E '^(Inst|Remv) ' || echo "Nothing new to install"; fi
+  read -rp "Install $what for every agent on this machine? [y/N] " yes
+  [ "$yes" = y ] || fail "Nothing was installed"
+  if [ $python = yes ]; then
+    [ -x /opt/rir-tools/bin/python3 ] || python3 -m venv --system-site-packages /opt/rir-tools || fail "Needs the package python3-venv: rir-case install python3-venv" 1
+    /opt/rir-tools/bin/python3 -m pip install -q --disable-pip-version-check --only-binary :all: -- "$@" || fail "Not installed. Only ready-built packages are allowed, so nothing runs as root during the install. Try another package, or the apt version." 1
+  else apt-get install -y -q --no-install-recommends -- "$@"; fi
+  logger -t rir-install "${SUDO_USER:-root} installed: $what"
+  echo "Installed. Tell the agent in rir-ok. A Python package is found once the agent is restarted.";;
 list) echo "Case: $(cat /etc/rir/case 2>/dev/null || echo none)"
   for a in $(open_agents); do echo "  $(field "$a" RIR_NAME)  account $a  login $(field "$a" RIR_LOGIN)  model $(field "$a" RIR_MODEL)  effort $(field "$a" RIR_EFFORT)  limit \$$(field "$a" RIR_LIMIT_USD)"; done;;
 resume)
@@ -84,14 +104,15 @@ stop)
   else echo "$1's agent is stopped"; fi;;
 start)
   case_name=${1:?case}; name=${2:?investigator name}; shift 2
-  model='' login=$name effort=high limit=25
+  model='' login=$name effort=high limit=25 shared=''
   while [ $# -gt 1 ]; do case $1 in
-    --model) model=$2;; --ollama) RIR_OLLAMA=$2;; --login) login=$2;; --effort) effort=$2;; --limit) limit=$2;; *) fail "Unknown option: $1";; esac; shift 2; done
+    --model) model=$2;; --ollama) RIR_OLLAMA=$2;; --login) login=$2;; --effort) effort=$2;; --limit) limit=$2;; --source) shared=$2;; *) fail "Unknown option: $1";; esac; shift 2; done
   [ $# = 0 ] || fail "Missing a value for $1"
   [[ $case_name =~ ^ir-[0-9]{4}-[0-9]{4}$ ]] || fail "Case numbers look like ir-2026-0001"
   [[ $name =~ ^[a-z][a-z0-9]{0,15}$ ]] || fail "Name: 1 to 16 lowercase letters and digits"
   [[ $effort =~ ^(low|medium|high|xhigh|max)$ ]] || fail "Effort: low, medium, high, xhigh or max"
   money "$limit"
+  if [ -n "$shared" ] && { [[ ! $shared =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ $shared == *..* ]]; }; then fail "--source is a full path on the container host, without spaces"; fi
   now=$(cat /etc/rir/case 2>/dev/null || true)
   [ -z "$now" ] || [ "$now" = "$case_name" ] || fail "This machine is working on $now. One machine, one case: use another VM, or stop $now first."
   uid=$(id -u "$login" 2>/dev/null) || fail "No Linux account $login. Create one for the investigator, or use --login."
@@ -134,6 +155,16 @@ PY
 
   mount_case "$case_name" || { [ -n "$now" ] || close_case; fail "Can't mount the case's evidence and exports from $RIR_HOST_IP" 1; }
   echo "$case_name" > /etc/rir/case
+  if [ -n "$shared" ]; then
+    install -d -m 755 /source
+    if mountpoint -q /source; then
+      [ "$(findmnt -no SOURCE /source)" = "$RIR_HOST_IP:$shared" ] || fail "/source already shows another folder: $(findmnt -no SOURCE /source)"
+    elif ! mount -t nfs -o ro,nosuid,nodev,noexec "$RIR_HOST_IP:$shared" /source; then
+      [ -n "$others" ] || close_case
+      fail "Can't mount $shared. Is it shared with this machine on the container host?" 1
+    fi
+    echo "$shared" > /etc/rir/source                               # so a restart brings it back
+  fi
   if ! id "$account" >/dev/null 2>&1; then
     for uid in $(seq 61000 61099); do getent passwd "$uid" >/dev/null || break; done
     ! getent passwd "$uid" >/dev/null || fail "No free agent account on this machine" 1
@@ -144,6 +175,13 @@ PY
   space=/cases/$case_name/$name
   install -d -m 755 "/cases/$case_name"
   install -d -o "$account" -g "$account" -m 700 "$space" "/home/$account/.codex"
+  # The investigator can look, not change. Nobody else gets in. The agent's own account does this and the folders:
+  # root must not follow a link the agent may have left here.
+  if command -v setfacl >/dev/null; then runuser -u "$account" -- setfacl -R -P -m "u:$login:rX" -m "d:u:$login:rX" "$space" || echo "$login may not be able to read all of the workspace" >&2
+  else echo "The package acl is missing, so $login can't look into the workspace" >&2; fi
+  runuser -u "$account" -- mkdir -p "$space/evidence-copies" "$space/extracted" "$space/scripts" "$space/output"
+  link_home() { runuser -u "$1" -- sh -c '[ -n "$1" ] && { [ ! -e "$1/$2" ] || [ -L "$1/$2" ]; } && ln -sfn "$3" "$1/$2"' sh "$(getent passwd "$1" | cut -d: -f6)" "$case_name" "$space" || echo "No link made in $1's home folder" >&2; }
+  link_home "$account"; link_home "$login"
   install -m 444 /opt/rir/INSTRUCTIONS.md "$space/AGENTS.md"
   install -o "$account" -g "$account" -m 600 /opt/rir/codex.toml "/home/$account/.codex/config.toml"
   (umask 077; cat > "/etc/rir/agents/$account.env" <<ENV
@@ -165,6 +203,7 @@ ENV
   chown "$login" "/etc/rir/keys/$login"; chmod 400 "/etc/rir/keys/$login"
   echo "$account" > "/etc/rir/logins/$login"
   apply_rules || { stop_agent "$account"; apply_rules || true; [ -n "$others" ] || close_case; exit 1; }
-  echo "$name's agent is open on $case_name. As $login, run: rir";;
-*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case limit <name> <dollars>, rir-case stop [name], rir-case resume, or rir-case list";;
+  echo "$name's agent is open on $case_name. As $login, run: rir"
+  echo "Its workspace: $space, also at ~/$case_name for $login (read-only there)";;
+*) fail "Usage: rir-case start <case> <name> --model anthropic|ollama:NAME, rir-case limit <name> <dollars>, rir-case stop [name], rir-case install <package>, rir-case resume, or rir-case list";;
 esac

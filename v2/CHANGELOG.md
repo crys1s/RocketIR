@@ -25,6 +25,22 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 - A very long user name or field name no longer blocks a load (RIR-101).
 - Docker no longer looks online for the images we build ourselves (RIR-102).
 
+### 31 December 2026: a workspace to work in, a shared source, and tools on request
+
+**Added**
+
+- `case.py agent --source FOLDER`: shares a case's source folder, read-only, with that agent's machine, and stops when the agent is shut off (RIR-113).
+- `rir-case start --source /path` shows that folder to the agent at `/source` (RIR-113).
+- After a restart, `/source` comes back with the rest of the case, and `rir` won't start without it (RIR-113).
+- `case.py health` names folders still shared after an agent's key ran out (RIR-113).
+- The agent's workspace has folders for copies, extracted files, scripts and output. It is linked as `~/<case>` for the investigator, who can read it but not change it (RIR-113).
+- `rir-case install`: an administrator installs a tool the agent asked for, from apt or as a ready-built Python package (RIR-112).
+
+**Changed**
+
+- The agent may copy evidence into its workspace, after checking free space and comparing hashes. Before, it was told never to copy an image (RIR-113).
+- `install-base.sh` also installs `acl`.
+
 ### 29 December 2026: fixes from the MCP stress test
 
 The test and its results: [mcp-test-report-2026-12-29.md](mcp-test-report-2026-12-29.md). What comes next: [next-steps.md](next-steps.md).
