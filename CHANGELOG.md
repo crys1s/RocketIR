@@ -7,6 +7,12 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 31 December 2026: no more `v2` folder
+
+- Everything moved from `v2/` to the top of the project. The long README is now [GUIDE.md](GUIDE.md).
+- **To update a host:** after pulling, move your settings with `sudo mv v2/.env .env`, then run `sudo docker compose up -d --build` from the top folder. Until then the log receiver can't restart, because it was started from the old folder.
+- **To update an agent machine:** the scripts are now in `sift/`, not `v2/sift/`.
+
 ### 31 December 2026
 
 **The goal changed (project owner).** Several agents, with rules set for each case, that do most of the analysis with scripts on a machine lighter than SIFT. The plan is in [next-steps.md](next-steps.md).

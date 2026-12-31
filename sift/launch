@@ -19,7 +19,7 @@ if [ "$RIR_MODEL_SOURCE" = ollama ]; then
   export CLAUDE_CODE_MAX_CONTEXT_TOKENS=$RIR_CONTEXT
   unset ANTHROPIC_API_KEY
 else
-  if [ "$agent" = codex ]; then echo "Codex is set up for Ollama cases only; see README.md" >&2; exit 2; fi
+  if [ "$agent" = codex ]; then echo "Codex is set up for Ollama cases only; see GUIDE.md" >&2; exit 2; fi
   echo "Agent $RIR_NAME on $RIR_CASE. Model: $RIR_MODEL. Everything the agent reads is sent to Anthropic."
   export CLAUDE_CODE_AUTO_COMPACT_WINDOW=$RIR_COMPACT_AT ANTHROPIC_MODEL=$RIR_MODEL
 fi

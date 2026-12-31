@@ -10,7 +10,7 @@
 
 AI agents that investigate Windows break-ins, prove what they say, and ask you before the big calls.
 
-[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](v2/README.md)
+[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](GUIDE.md)
 [![MCP](https://img.shields.io/badge/MCP-40%20tools-blue.svg)](https://modelcontextprotocol.io/)
 [![OpenSearch](https://img.shields.io/badge/OpenSearch-evidence%20index-orange.svg)](https://opensearch.org/)
 [![Claude](https://img.shields.io/badge/AI-Claude-blueviolet.svg)](https://www.anthropic.com/)
@@ -18,7 +18,7 @@ AI agents that investigate Windows break-ins, prove what they say, and ask you b
 
 </div>
 
-> **Beta. Use it with synthetic or CTF data only.** See the [open issues in plain words](v2/issues-desc.md).
+> **Beta. Use it with synthetic or CTF data only.** See the [open issues in plain words](issues-desc.md).
 
 ## What it does
 
@@ -53,13 +53,13 @@ Three small made-up break-ins, with the answers sealed until the end. The models
 
 ## Get started
 
-Setup, commands and known gaps are in **[v2/README.md](v2/README.md)**.
+Setup, commands and known gaps are in **[GUIDE.md](GUIDE.md)**.
 
 | Where | What |
 |---|---|
-| [`v2/`](v2/README.md) | RocketIR Beta |
-| [`v2/CHANGELOG.md`](v2/CHANGELOG.md) | What changed, and when |
-| [`v2/issues.md`](v2/issues.md) | Known issues, in technical detail |
+| [`GUIDE.md`](GUIDE.md) | Setup and use |
+| [`CHANGELOG.md`](CHANGELOG.md) | What changed, and when |
+| [`issues.md`](issues.md) | Known issues, in technical detail |
 
 ## Also known as Rocketeer
 

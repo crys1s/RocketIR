@@ -287,7 +287,7 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 
 - **Seen:** `apt install ewf-tools` stopped with unmet dependencies on an Ubuntu 24.04 host that has the GIFT PPA.
 - **Cause:** `ewf-tools` needs Ubuntu's `libewf2`, which conflicts with GIFT's `libewf`.
-- **Fix:** the README names `libewf-tools`, GIFT's own package, for such hosts. It has `ewfverify` too. `case.py` names both.
+- **Fix:** the guide names `libewf-tools`, GIFT's own package, for such hosts. It has `ewfverify` too. `case.py` names both.
 - **Test:** none
 
 ### RIR-085 A record with a very long value was refused (high)

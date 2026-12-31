@@ -44,7 +44,7 @@ Three things now hold it back:
 | Numbered releases | Tagged versions, images built once by GitHub Actions, an update command that backs up first and can go back | RIR-080 | M |
 | Pinned versions | Plaso, Python packages and images fixed, and recorded with each host's results | RIR-047 | S |
 | A ready-made agent VM | Built by script from Debian or Ubuntu, tested, with a clean snapshot for every case | RIR-100 | M |
-| Processing on its own VM | Reading hostile disk images is the riskiest job. Keep it off the machine that holds the evidence store | README, known limits | M |
+| Processing on its own VM | Reading hostile disk images is the riskiest job. Keep it off the machine that holds the evidence store | GUIDE, known limits | M |
 | Certificates checked inside the stack | The containers check OpenSearch's certificate | RIR-051 | S |
 
 **Host size:** this host has 11 GB of memory, and OpenSearch alone may take 8. That is enough for one small case. For two real cases side by side, plan 32 GB. That figure is a judgement, not a measurement.
