@@ -449,6 +449,13 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-117 No shared memory of what was seen, checked and believed (high, built, not yet tried by a real agent)
+
+- **Seen:** in the test runs of 31 December 2026. A run stopped before its write-up left no answers. Agents took a cut-off list as proof that nothing was there. `case_status` returned eight long reasoning entries, and nothing held observations, empty searches or competing theories.
+- **Fix:** `mcp/casememory.py` keeps events, checks and theories in `findings/<case>/memory.jsonl`, append-only. Five tools: `recall`, `remember_event`, `remember_check`, `remember_theory`, `withdraw_memory`. The server takes an event's time and host from its record, refuses "nothing" from a cut-off or failed search, and marks it unproven without a control. A withdrawn entry flags the theories that rested on it. People read `exports/<case>/case_memory.md`.
+- **Remaining limits:** agents can still skip it. Reminders come only with the server's own search tools, not in a file-only run. For scripts, the server checks that the words were printed, not that the script is right, and the time is the agent's. It can't judge whether a control is a good one. The report doesn't use the memory yet. `case_status` is still long.
+- **Test:** `test_memory_events`, `test_memory_checks`, `test_memory_theories`, `test_memory_without_a_loaded_index` and `test_memory_stays_short` (3,000 events)
+
 ### RIR-116 Agents reported "no Run key" when there was one (medium, prompt changed, not yet confirmed)
 
 - **Seen:** in test runs on 31 December 2026. Two of three finished runs said, one with high confidence, that no Run entry pointed to the malware. One agent's output was cut short and it searched the saved copy for one machine only. The other's script hid programs signed by Microsoft, and the entry starts PowerShell. Neither OpenSearch run called `persistence_changes`.

@@ -7,7 +7,7 @@ from pathlib import Path
 
 WRAP_UP = 0.9                                 # from here on, only writing up; the rest of the money is for that
 WRITING = {"case_status", "record_finding", "revise_finding", "challenge_finding", "list_findings", "log_reasoning", "ask_investigator", "ask_approval", "ask_to_log",
-           "close_item", "draft_text", "read_messages", "send_message", "update_lead", "list_leads"}
+           "close_item", "draft_text", "recall", "remember_event", "remember_check", "remember_theory", "withdraw_memory", "read_messages", "send_message", "update_lead", "list_leads"}
 KINDS = ("input", "write_5m", "write_1h", "read", "output")
 
 

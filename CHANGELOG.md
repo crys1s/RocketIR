@@ -7,6 +7,13 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 31 December 2026: case memory
+
+- The server keeps a shared memory for each case: events with their evidence, places that were checked, and theories with what speaks for and against them (RIR-117). See "Case memory" in [GUIDE.md](GUIDE.md).
+- "Nothing found" is refused when the search was cut off, and stays unproven until a control search shows it could have worked.
+- A copy to read is at `exports/<case>/case_memory.md`.
+- **To update:** `sudo docker compose up -d --build` on the host, then run `setup-sift.sh` again on each agent machine. Do the host first: the new agent rules name tools that an older server doesn't have.
+
 ### 31 December 2026: no more `v2` folder
 
 - Everything moved from `v2/` to the top of the project. The long README is now [GUIDE.md](GUIDE.md).

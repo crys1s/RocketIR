@@ -279,6 +279,20 @@ theft, logons and movement, connections, data theft, hidden tracks and ransomwar
 innocent things look the same, what the evidence can't show, and when to stop and ask. `lab/check_playbooks.py` runs every call in them.
 Edit them freely, then run it and `sift/setup-sift.sh` again.
 
+## Case memory
+
+A long investigation outgrows any one conversation. The server keeps what the case has learned, so a later session or a teammate starts from it.
+
+| Entry | Holds | The server checks |
+|---|---|---|
+| Event (`remember_event`) | One thing that happened: phase, basis and source | The record exists and an agent saw it. Time and host come from the record. From a script, the quoted words must be in its saved output, and the time is marked as given by the agent |
+| Check (`remember_check`) | Where someone looked, and what that can't show | "Nothing" is refused if the search was cut off, was on another host or ended in an error. It stays unproven until a control search, in the same fields, finds something known |
+| Theory (`remember_theory`) | An explanation, with entries for and against it, and what would prove it wrong | "Likely" needs support and an attempt to disprove it. It can't rest on another theory |
+
+`recall` returns a short overview, or the entries that match a word, phase, host or kind. What doesn't fit is counted, not dropped in silence.
+Nothing is deleted: `withdraw_memory` and `replaces` stop an entry from counting, and theories that rested on it are marked to look at again.
+Read it yourself at `/srv/rir/exports/<case>/case_memory.md`. These are agents' working notes. Only you can turn a finding into a case finding.
+
 ## Decisions, proof and reasoning
 
 **Stops that need your yes.** The agent calls `ask_approval`, and its searches pause until you answer in `rir-ok`:
@@ -349,10 +363,10 @@ Evidence text that starts with `=` stays text in Excel. If you save a sheet as C
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
 
-- Five tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval` and `log_reasoning`. Together they are about 7,200 characters.
+- Seven tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval`, `log_reasoning`, `recall` and `remember_event`. Together they are about 12,300 characters.
 - 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
 
-Measured with Claude Code 2.1.358, before the last two of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
+Measured with Claude Code 2.1.358, before the last four of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
 if every tool were loaded, and 12,000 for the skeptic. Codex and older Ollama versions may load everything.
 
 ## How the agent queries OpenSearch

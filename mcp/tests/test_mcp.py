@@ -646,6 +646,63 @@ class T(unittest.TestCase):
         text = (D / f"exports/{LAB}/forensic_reasoning.md").read_text(); self.assertIn("**Look at certutil next ## fake heading**", text); self.assertNotIn("\n## fake", text); self.assertIn("Evidence against: Admins use it too", text)
         self.assertNotIn("log_reasoning", str(self.call("logons", t)["notes"])); self.assertIn("certutil next", str(self.call("case_status", t)["recent_reasoning"])); run("shut-off", LAB, "remy")
 
+    def script(self, out, tok=None, name="find.py", code=0):
+        import hashlib
+        body = dict(command=[name], script_name=name, script="x", script_sha256=hashlib.sha256(b"x").hexdigest(), stdout=out, stderr="", exit_code=code, seconds=0.1, inputs=[])
+        return self.web("/runs", tok or self.tok, body)[1]["id"]
+
+    def test_memory_events(self):
+        E = lambda tok=None, **k: self.call("remember_event", tok, **{"what": "Admin logged on over RDP from outside", "phase": "initial_access", "basis": "recorded", **k})
+        row = self.call("logons", logon_type=10)["rows"][0]; e = E(refs=[row["ref"]]); self.assertEqual((e["status"], e["host"]), ("saved", "DC01.E01")); self.assertEqual(e["at"][:19], row["@timestamp"][:19])      # from the record, not the agent
+        again = E(self.maya, refs=[row["ref"]], what="The same logon in other words"); self.assertEqual((again["status"], again["id"]), ("already_saved", e["id"]))
+        for bad, why in ((dict(), "needs evidence"), (dict(refs=["0" * 40]), "Not in this case"), (dict(refs=[row["ref"]], at="2020-01-01T00:00:00Z"), "come from the record"), (dict(refs=[row["ref"]], basis="inferred"), "how you reasoned")):
+            r = E(**bad); self.assertEqual(r["status"], "refused"); self.assertIn(why, r["note"])
+        run_id = self.script("2020-09-19 03:30:01 Run coreupdate <img src=x> | [go](http://evil)\n"); f = dict(run=run_id, host="DC01", what="A <script> value | was set in \\[Run](http://evil)", phase="persistence")
+        self.assertIn("aren't in the output", E(**f, shown="Run something else")["note"]); self.assertIn("timezone", E(**f, shown="Run coreupdate", at="2020-09-19 03:30:01")["note"]); self.assertIn("isn't a time", E(**f, shown="Run coreupdate", at="noon")["note"])
+        g = E(**f, shown="Run coreupdate", at="2020-09-18T20:30:01-07:00"); self.assertEqual(g["at"][:19], "2020-09-19T03:30:01")
+        text = (D / f"exports/{LAB}/case_memory.md").read_text(); self.assertNotIn("<script>", text); self.assertNotIn("[Run](", text); self.assertNotIn("http://evil", text); self.assertIn("&#91;Run&#93;", text); self.assertIn("time given by the agent", text)
+        o = self.call("recall", self.maya); self.assertIn(e["id"], str(o["what_happened"])); self.assertNotIn("persistence", o["phases_with_no_event"]); self.assertIn("exfiltration", o["phases_with_no_event"])
+        h = E(refs=[row["ref"]], what="Admin logged on over RDP, with the right password", replaces=e["id"], why_changed="It left out that the password was right"); self.assertEqual(h["status"], "saved")
+        self.assertIn("no longer counts", E(refs=[row["ref"]], replaces=e["id"], why_changed="Trying it a second time")["note"]); self.assertNotIn(e["id"], str(self.call("recall", about="RDP")["entries"])); self.assertIn("replaced by", str(self.call("recall", about="RDP", include_withdrawn=True)["entries"]))
+        rival = token(OTHER, "rolf"); self.assertNotIn(h["id"], str(self.call("recall", rival))); self.assertEqual(self.call("recall", rival, id=h["id"])["status"], "refused"); run("shut-off", OTHER, "rolf")
+
+    def test_memory_checks(self):
+        Q = lambda **k: self.call("run_query", why="looking for it", image="DC01.E01", **k)["audit_id"]
+        C = lambda **k: self.call("remember_check", **{"looked_for": "A logon by someone called ghost", "host": "DC01.E01", "result": "nothing", "cannot_show": "Logons before the log starts", **k})
+        user = lambda v: {"term": {"user": v}}; none, known = Q(query=user("ghost")), Q(query=user("admin")); self.assertIn("UNPROVEN", C(searches=[none])["verdict"]); self.assertIn("control shows", C(searches=[none], control=known)["verdict"])
+        part = Q(query={"match_all": {}}, limit=3); r = C(searches=[part]); self.assertEqual(r["status"], "refused"); self.assertIn("Showing 3 of", r["note"]); self.assertIn("showed none", C(searches=[Q(query={"match_all": {}}, limit=0)])["note"])      # what fooled a real agent
+        self.assertEqual(C(searches=[part], result="could_not_tell")["verdict"], "COULD NOT TELL"); self.assertIn("Cite the searches", C()["note"])
+        self.assertIn("matched nothing itself", C(searches=[none], control=Q(query=user("nobody")))["note"]); self.assertIn("never looked in", C(searches=[none], control=Q(query={"term": {"event_id": 4624}}))["note"])
+        self.assertIn("another search", C(searches=[none], control=none)["note"]); self.assertIn("another host", C(searches=[none], host="WEB02.E01")["note"])
+        self.assertIn("which none of these", C(searches=[none], control=self.call("logons", image="DC01.E01")["audit_id"])["note"])
+        late = self.call("logons", image="DC01.E01", start="2030-01-01T00:00:00Z")["audit_id"]; self.assertIn("looked only from 2030", str(C(searches=[late])["limits_added_by_the_server"]))
+        empty, good, broken, other = self.script("0 rows\n"), self.script("5 rows\n"), self.script("", code=1), self.script("5 rows\n", name="other.py")
+        self.assertIn("control shows", C(runs=[empty], control=good)["verdict"]); self.assertIn("ended in an error", C(runs=[broken])["note"]); self.assertIn("not the script", C(runs=[empty], control=other)["note"]); self.assertIn("more than was kept", C(runs=[self.script("x\n... cut at 1,000,000 bytes of 9,000,000")])["note"])
+
+    def test_memory_theories(self):
+        ref = self.call("logons", logon_type=10, outcome="failure")["rows"][0]["ref"]; e = self.call("remember_event", what="A logon from outside failed", phase="credential_access", basis="recorded", refs=[ref])["id"]
+        q = self.call("run_query", why="looking for it", image="DC01.E01", query={"term": {"user": "ghost"}})["audit_id"]; c = self.call("remember_check", looked_for="Another way in, such as a web shell", host="DC01.E01", result="nothing", cannot_show="Anything not in the logs", searches=[q])["id"]
+        T = lambda **k: self.call("remember_theory", **{"statement": "The attacker guessed the password", "would_be_wrong_if": "The first logon came before the failures", "state": "likely", "why": "It fits the order of events", **k})
+        for bad, why in ((dict(), "in supports"), (dict(supports=[e]), "tested_by"), (dict(supports=[e], tested_by=[e]), "only repeats"), (dict(supports=[e], against=[e], tested_by=[c]), "both for and against"), (dict(supports=["E-00000000"]), "Nothing called")):
+            r = T(**bad); self.assertEqual(r["status"], "refused", bad); self.assertIn(why, r["note"])
+        t = T(state="open"); u = T(id=t["id"], supports=[e], tested_by=[c]); self.assertEqual((u["id"], u["version"]), (t["id"], 2)); self.assertIn("not on another theory", T(supports=[t["id"]], tested_by=[c])["note"])
+        self.assertEqual(self.call("withdraw_memory", id=e, why="It was a scanner we run ourselves")["look_again_at"], [t["id"]]); o = self.call("recall"); self.assertIn("LOOK AGAIN", str(o["what_we_think"])); self.assertIn("still hold", str(o["ask_yourself"]))
+        self.assertIn("Withdrew " + e, (D / f"exports/{LAB}/forensic_reasoning.md").read_text()); self.assertEqual(self.call("withdraw_memory", id=e, why="Trying it a second time")["status"], "refused")
+
+    def test_memory_without_a_loaded_index(self):
+        t = token(GONE, "file"); known, none = self.script("4 Run values, 1 odd: coreupdate\n", t), self.script("0 rows\n", t)
+        e = self.call("remember_event", t, what="A Run value starts hidden PowerShell", phase="persistence", basis="recorded", run=known, shown="1 odd: coreupdate", host="DC01"); self.assertEqual(e["status"], "saved")
+        c = self.call("remember_check", t, looked_for="A scheduled task from the attacker", host="DC01", result="nothing", cannot_show="Deleted tasks", runs=[none], control=known); self.assertIn("control shows", c["verdict"])
+        o = self.call("recall", t); self.assertIn("time unknown", str(o["what_happened"])); self.assertIn(c["id"], str(o["what_we_ruled_out_or_could_not"])); run("shut-off", GONE, "file")
+
+    def test_memory_stays_short(self):
+        import casememory
+        (D / "findings/ir-2026-0099").mkdir(); base = dict(kind="event", saved_at="2026-01-01", agent="a", basis="recorded", records=[], run="R-1", shown="x", time_from="record", host="PC1", gap=None)
+        with open(D / "findings/ir-2026-0099/memory.jsonl", "w") as f:
+            for n in range(3000): f.write(json.dumps({**base, "id": f"E-{n:08x}", "at": f"2020-01-01T{n // 3600:02d}:{n // 60 % 60:02d}:{n % 60:02d}", "phase": "execution" if n < 2990 else "impact", "what": "Something happened " + "x" * 400}) + "\n")
+        began = time.time(); o = casememory.overview("ir-2026-0099"); self.assertLess(time.time() - began, 2); self.assertLess(len(json.dumps(o)), 12_000); self.assertIn("of 3000 not shown", o["not_shown"]["what_happened"]); self.assertIn("[impact]", str(o["what_happened"]))      # a rare phase isn't crowded out
+        self.assertEqual(casememory.search("ir-2026-0099", None, None, "impact", None, False, 40)["total"], 10)
+
     def test_findings_need_no_briefing(self):
         t = token(LAB, "noa"); ref = self.call("run_query", t, why="any record will do", query={"match_all": {}}, limit=1)["rows"][0]["ref"]
         f = dict(title="Before a briefing", observation="Something was seen", interpretation="It means something", confidence="low", why_this_confidence="There is one record of it", unsure_about="All of it", refs=[ref])
@@ -719,7 +776,7 @@ class T(unittest.TestCase):
 
     def test_only_a_few_tools_load_at_once(self):
         async def w(c, call): return [t for t in (await c.list_tools()).tools]
-        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"})
+        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning", "recall", "remember_event"})
         self.assertFalse([t.name for t in tools if t.name not in server.mcp.instructions]); self.assertLess(len(server.mcp.instructions), 4096)
 
     def test_messages_stay_in_the_case(self):
