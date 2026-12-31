@@ -22,13 +22,15 @@ Answer each question. Give times in UTC. For each answer give the evidence (file
 2. How did the attacker first get in, from which address, to which account, and when?
 3. What malicious program was used? Give its name, path, hash if you can, and when it appeared on each machine.
 4. Which outside addresses are linked to it?
-5. How does it start again after a restart, on each machine?
+5. Persistence: how could the attacker or their program come back after a restart or a logon? On each machine, check and report each of these separately: services and drivers, Run and RunOnce keys (machine and every user), scheduled tasks, startup folders, Winlogon and other logon settings, WMI event subscriptions, and new or changed accounts and remote access settings. Read the full command each entry runs, not only the program's name or signature, and decode anything encoded. For each place say found, not found or could not check. Before saying not found, show that the same search does return a known normal entry.
 6. Did the attacker move from one machine to the other? How, when, and with which account?
 7. Which accounts were created, changed or misused?
 8. Which files were opened, changed, deleted, archived or taken, and when?
 9. Were any file times or logs tampered with?
 10. When was the last activity by the attacker?
 
-Save the answers as answers.md in your workspace. This comparison uses answers.md, not record_finding. Save every script you run there too.
+Then build one timeline covering both machines, in time order, with these columns: time (UTC), machine, phase, what happened, evidence, how sure you are. Use these phases: initial access, malicious activity (running programs, moving between machines, turning off defences, hiding traces), persistence, and exfiltration (collecting, archiving and sending files out). If a phase has no evidence, say so and say what you checked. Keep what a record shows apart from what you infer.
+
+Save the answers and the timeline as answers.md in your workspace, with the timeline first. This comparison uses answers.md, not record_finding. Save every script you run there too.
 At the end, list: scripts written, scripts that failed first time, questions you could not answer and why.
 ```

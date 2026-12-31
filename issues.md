@@ -449,6 +449,13 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-116 Agents reported "no Run key" when there was one (medium, prompt changed, not yet confirmed)
+
+- **Seen:** in test runs on 31 December 2026. Two of three finished runs said, one with high confidence, that no Run entry pointed to the malware. One agent's output was cut short and it searched the saved copy for one machine only. The other's script hid programs signed by Microsoft, and the entry starts PowerShell. Neither OpenSearch run called `persistence_changes`.
+- **Fix:** `comparison/prompt.md` now lists the places to check on each machine, asks for the full command, and wants a search proven on a known normal entry before "not found". It also asks for one timeline by phase: initial access, malicious activity, persistence and exfiltration.
+- **Remaining limits:** this is only the comparison prompt. The built-in rules and the server don't require any of it. Runs made with the old prompt aren't like for like with runs made with the new one.
+- **Test:** none yet. The next runs use it
+
 ### RIR-114 Runs couldn't be compared (medium)
 
 - **Seen:** when planning runs of one investigation on OpenSearch, `.plaso` and `.E01`. Tokens and cost were kept, but not how much text each command returned, why a call failed, or how a run worked. Nothing showed runs side by side, and a second run on the same case could read the first one's findings.

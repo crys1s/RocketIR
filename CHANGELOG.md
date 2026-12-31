@@ -51,6 +51,7 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 - The agent may copy evidence into its workspace, after checking free space and comparing hashes. Before, it was told never to copy an image (RIR-113).
 - `install-base.sh` also installs `acl`.
+- The comparison prompt lists each persistence location to check, and asks for a timeline of initial access, malicious activity, persistence and exfiltration (RIR-116).
 
 ### 29 December 2026: fixes from the MCP stress test
 
