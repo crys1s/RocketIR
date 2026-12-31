@@ -17,6 +17,7 @@ search_events {"event_ids": [4720, 4732, 4728], "image": "IMAGE"}
 ```
 Follow the path it runs with [unknown-program.md](unknown-program.md). Look for the process that made it, a second or two before.
 Check every host for the same name and the same path.
+If the entry loads a stored payload, give its location, size and hash. Don't unpack it.
 
 ## Looks the same but is innocent
 - Updaters make services and tasks with version numbers in the name.

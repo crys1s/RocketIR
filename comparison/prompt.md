@@ -20,9 +20,9 @@ Write and run your own scripts. Never print a whole file into this conversation:
 Answer each question. Give times in UTC. For each answer give the evidence (file, and event ID, record number, registry key or inode), how sure you are, and what you could not check.
 1. What operating system and build does each machine run, and what time zone is each set to?
 2. How did the attacker first get in, from which address, to which account, and when?
-3. What malicious program was used? Give its name, path, hash if you can, and when it appeared on each machine.
-4. Which outside addresses are linked to it?
-5. Persistence: how could the attacker or their program come back after a restart or a logon? On each machine, check and report each of these separately: services and drivers, Run and RunOnce keys (machine and every user), scheduled tasks, startup folders, Winlogon and other logon settings, WMI event subscriptions, and new or changed accounts and remote access settings. Read the full command each entry runs, not only the program's name or signature, and decode anything encoded. For each place say found, not found or could not check. Before saying not found, show that the same search does return a known normal entry.
+3. What malicious program was used? Give its name, path, hash if you can, and when it appeared on each machine. A brief mention is enough: don't take it apart or explain how it works.
+4. Which outside addresses are linked to it, according to logs, network records or memory captures?
+5. Persistence: how could the attacker or their program come back after a restart or a logon? On each machine, check and report each of these separately: services and drivers, Run and RunOnce keys (machine and every user), scheduled tasks, startup folders, Winlogon and other logon settings, WMI event subscriptions, and new or changed accounts and remote access settings. Read the full command each entry runs, not only the program's name or signature. Decode an encoded command only far enough to say what it starts and where the rest is stored, then stop: give the payload's location, size and hash, not its content. For each place say found, not found or could not check. Before saying not found, show that the same search does return a known normal entry.
 6. Did the attacker move from one machine to the other? How, when, and with which account?
 7. Which accounts were created, changed or misused?
 8. Which files were opened, changed, deleted, archived or taken, and when?

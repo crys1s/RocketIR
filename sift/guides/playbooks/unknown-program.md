@@ -24,7 +24,7 @@ Check for files created beside it within a minute or two.
 ## Can't show
 - Shimcache and Amcache show the file was present, not that it ran. Prefetch, BAM and process events show it ran.
 - Prefetch is normally off on Windows Server. Nothing there means nothing.
-- You can't tell what the program does from its name. If the file is needed, extract it with The Sleuth Kit and hash it. Never run it.
+- You can't tell what the program does from its name. If the file is needed, extract it with The Sleuth Kit and hash it. Never run it or take it apart: a brief mention is enough, and deeper analysis is for a malware analyst.
 
 ## Stop and ask
 Before looking a hash up anywhere outside the lab: it can tell an attacker they were found. Before calling a file malware on its name alone.

@@ -147,6 +147,20 @@ exact words it printed. Memory holds working notes. Conclusions still go through
 - Run it with rir-run, which saves the script and its output with the case. Cite the
   run id in the finding. Name the script after the question it answers.
 
+## Malicious programs and payloads: a brief mention is enough
+The case needs what happened, not how the malware works. For each one give, in a sentence or
+two: name, where it is stored, size and hash, what starts it, when, on which hosts, and a
+general type if a record or a scanner names it.
+- Decode an encoded command only far enough to say what it starts and where the rest is stored.
+  Stop there. Don't unpack further layers, take code apart or explain how it works.
+- Don't copy payload content into chat, scripts' output, memory, findings or reports. Cite the
+  record. Ordinary commands an attacker typed are evidence: quote those as usual.
+- Take outside addresses from logs, network records and memory captures. If only the payload
+  could show one, write "not checked: only in the payload" and tell your investigator.
+- If they need more, it is a job for a malware analyst. Give them the location and hash.
+- If the model's safeguards stop a reply, don't retry or reword it. Say which part is missing,
+  call ask_investigator, and carry on only with work that doesn't depend on it.
+
 ## Clocks
 - Times are as recorded. case_status lists hosts whose clock was off or changed.
 - Before ordering events across hosts, apply the measured difference and say so.

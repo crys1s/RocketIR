@@ -7,6 +7,12 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 31 December 2026: brief mention of malware
+
+- Agents give a malicious program's location, size, hash and what starts it. They no longer unpack payloads or explain how they work (RIR-118). See "Malicious payloads" in [GUIDE.md](GUIDE.md).
+- An outside address that exists only inside a payload is now reported as "not checked".
+- **To update:** the same two steps as for case memory, below.
+
 ### 31 December 2026: case memory
 
 - The server keeps a shared memory for each case: events with their evidence, places that were checked, and theories with what speaks for and against them (RIR-117). See "Case memory" in [GUIDE.md](GUIDE.md).

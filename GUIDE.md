@@ -293,6 +293,13 @@ A long investigation outgrows any one conversation. The server keeps what the ca
 Nothing is deleted: `withdraw_memory` and `replaces` stop an entry from counting, and theories that rested on it are marked to look at again.
 Read it yourself at `/srv/rir/exports/<case>/case_memory.md`. These are agents' working notes. Only you can turn a finding into a case finding.
 
+## Malicious payloads
+
+Agents mention malware briefly: its name, location, size, hash, what starts it, when and where. They don't unpack payloads, explain how they work or copy their content. That is enough to show what happened, and deeper analysis belongs to a malware analyst.
+
+- **What you give up:** an outside address that exists only inside a payload is reported as "not checked". Network logs or a memory capture usually show it.
+- **If the model's safeguards stop a reply,** the agent doesn't retry or reword it. It tells you which part is missing.
+
 ## Decisions, proof and reasoning
 
 **Stops that need your yes.** The agent calls `ask_approval`, and its searches pause until you answer in `rir-ok`:

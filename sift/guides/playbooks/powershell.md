@@ -3,7 +3,7 @@
 ATT&CK: T1059.001, T1027, T1105
 
 ## Answer
-1. What did the command really do, once decoded?
+1. What does the command start, and where is the rest stored?
 2. What started it, and as which user?
 3. What did it download, drop or start?
 
@@ -13,7 +13,8 @@ search_events {"command_contains": "powershell", "image": "IMAGE", "start": "STA
 search_events {"event_ids": [4104], "image": "IMAGE"}
 run_query {"why": "encoded, hidden or downloading PowerShell", "query": {"bool": {"must": [{"terms": {"event_id": [1, 4688]}}], "minimum_should_match": 1, "should": [{"wildcard": {"proc_cmd": {"value": "* -e* *", "case_insensitive": true}}}, {"wildcard": {"proc_cmd": {"value": "*hidden*", "case_insensitive": true}}}, {"wildcard": {"proc_cmd": {"value": "*http*", "case_insensitive": true}}}]}}, "fields": ["user", "proc_parent", "proc_cmd"]}
 ```
-Decode Base64 as UTF-16LE in a script, and save it with `rir-run`. Decoding is reading. Never run what you decoded.
+Decode the command itself (Base64, UTF-16LE) in a script, and save it with `rir-run`. Never run what you decoded.
+If it only loads something else, stop there: note where that is stored, its size and hash. Don't unpack it or describe how it works.
 A long script is split over several 4104 records. Join them by ScriptBlockId, in MessageNumber order.
 
 ## Looks the same but is innocent
@@ -29,4 +30,4 @@ A long script is split over several 4104 records. Join them by ScriptBlockId, in
 If the decoded script contains a password or key. Report where it is, not what it is.
 
 ## Done when
-You have the decoded command, its parent, and what it left behind.
+You can say in a sentence or two what the command starts, its parent, and what it left behind.

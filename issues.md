@@ -449,6 +449,12 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-118 Agents were asked for more payload detail than a case needs (medium, rule added, not yet tried by a real agent)
+
+- **Seen:** on 31 December 2026 the model's own safeguards stopped two Sonnet 5.6 runs, one of them while it was starting its report. The comparison prompt said "decode anything encoded", and the PowerShell playbook asked what a command did "once decoded". The stop gives no reason, so a link to payload detail is likely, not proven.
+- **Fix:** the agent rules, three playbooks, the skeptic, the server's instructions and the comparison prompt now ask for a brief mention: location, size, hash and what starts it. If a reply is stopped, agents don't retry or reword it.
+- **Remaining limits:** these are instructions, not something the server can enforce. A stop can still happen. An address that exists only inside a payload is no longer found: in the plaso-only runs that was the only source of the control server's address. The run comparison still doesn't show that a reply was stopped.
+
 ### RIR-117 No shared memory of what was seen, checked and believed (high, built, not yet tried by a real agent)
 
 - **Seen:** in the test runs of 31 December 2026. A run stopped before its write-up left no answers. Agents took a cut-off list as proof that nothing was there. `case_status` returned eight long reasoning entries, and nothing held observations, empty searches or competing theories.
