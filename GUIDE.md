@@ -136,7 +136,8 @@ Use the same model, effort and limit each time, and the text in [comparison/prom
 sudo host/case.py compare ir-2026-0002 ir-2026-0003 ir-2026-0004 --json runs.json
 ```
 
-It shows tokens, cost, time, calls, failures, scripts and the biggest outputs. It doesn't judge the answers.
+It shows tokens, cost, time, calls, failures, scripts and the biggest outputs. It doesn't judge the answers. When two agents worked on
+one case, name one as `ir-2026-0002/ann`.
 
 ### The agent's workspace, a shared source and new tools
 

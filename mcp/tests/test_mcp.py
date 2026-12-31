@@ -813,6 +813,8 @@ class T(unittest.TestCase):
         self.assertEqual((a["method"], b["method"], c["method"]), ("OpenSearch and evidence", "plaso only", "disk only")); self.assertEqual((a["calls"]["rocketir"], a["output_bytes"], a["output_not_measured"], a["tool_seconds"]), (1, None, 1, 2))
         self.assertEqual((b["calls"]["shell"], b["failed_calls"], b["refused_for_spending"], b["output_bytes"], b["tool_seconds"], b["elapsed_seconds"]), (2, 1, 1, 9530, 65, 180)); self.assertEqual((b["usd"], b["tokens"]["cache_read"], b["scripts_saved"], b["scripts_failed"]), (1.5, 30000, 1, 1))
         self.assertEqual((c["sessions"], c["usd"], c["output_bytes"]), (0, 0, 0)); self.assertIn("9.5 KB", out); self.assertIn("not recorded", out); self.assertIn("named evtx", out); self.assertNotIn("\x1b", out); self.assertIn("nothing recorded", out)
+        log.write_text(log.read_text() + line(second, "PreToolUse", "04:00", "e").replace('"ann"', '"bob"')); run("compare", second, f"{second}/ann", f"{second}/bob", "--json", str(D / "compare.json"))
+        self.assertEqual([(x["case"], x["calls"]["shell"], x["scripts_saved"]) for x in json.loads((D / "compare.json").read_text())], [(second, 3, 1), (f"{second}/ann", 2, 1), (f"{second}/bob", 1, 0)]); self.assertIn("one agent of it", run("compare", "../x", ok=False))
         self.assertIn("No case", run("compare", first, "ir-2026-9999", ok=False))
 
     def test_odd_characters_and_half_written_entries(self):

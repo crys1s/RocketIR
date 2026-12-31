@@ -17,7 +17,8 @@
   case.py use-index <case> <index> --by NAME            start from an OpenSearch index you already have
   case.py findings  <case>                               the case's findings, then drafts
   case.py usage <case>                                   model, tokens and cost of every run
-  case.py compare   <case> <case> ... [--json FILE]      several runs side by side: tokens, cost, time, failures, biggest outputs
+  case.py compare   <case> <case> ... [--json FILE]      several runs side by side: tokens, cost, time, failures, biggest outputs.
+                                                         <case>/<agent> counts only that agent
   case.py new-run   <case> --only plaso|disk --by NAME   a fresh case with only that kind of evidence from <case>, nothing loaded
   case.py method    <case> "how this run works"          a label for compare. The agent isn't shown it
   case.py checklist <case> [--skip ITEM --why "..." --by NAME]     questions and hosts still open
@@ -480,31 +481,34 @@ def seconds(a: str, b: str) -> float:
     return max(0.0, (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
 
 
-def measure(case: str) -> dict:
-    """What one case's agents did and used, from the logs on this host."""
+def measure(case: str, who: str = "") -> dict:
+    """What one case's agents did and used, or one agent of it, from the logs on this host."""
+    mine = lambda rows: [r for r in rows if who in ("", r["agent"])]
     records.ROOT = data_dir() / "findings"
-    rows = sorted(records.sift_lines(data_dir() / "audit", case), key=lambda r: r["at"])
+    rows = sorted(mine(records.sift_lines(data_dir() / "audit", case)), key=lambda r: r["at"])
     every, asked = records.runs(rows), {r["call"]: r for r in rows if r["event"] == "PreToolUse" and r.get("call")}
     ended = [r for r in rows if r["event"] in ("PostToolUse", "PostToolUseFailure")]
     failed = [r for r in ended if r["event"] == "PostToolUseFailure"]
     sized = [r for r in ended if "output_bytes" in r]
     kinds = collections.Counter("shell" if r["tool"] == "Bash" else "rocketir" if r["tool"].startswith("mcp__rocketir__") else "other" for r in rows if r["event"] == "PreToolUse" and not r.get("refused"))
     said = lambda r: {"tool": r["tool"].removeprefix("mcp__rocketir__"), "input": r.get("input", "")[:300], "bytes": r.get("output_bytes"), **({"error": r["error"]} if r.get("error") else {})}
-    scripts = [json.loads(p.read_text()) for p in sorted((records.ROOT / case / "runs").glob("R-*.json"))]
+    scripts = mine([json.loads(p.read_text()) for p in sorted((records.ROOT / case / "runs").glob("R-*.json"))])
     answers = {x["id"]: x for x in records.lines(case, "answers")}
-    questions = records.lines(case, "questions")
-    return {"case": case, "method": known(case).get("method") or "not set", "models": sorted({f"{r['model']} ({r['effort']})" for r in every}), "sessions": len({r["session"] for r in every}),
+    questions = mine(records.lines(case, "questions"))
+    return {"case": f"{case}/{who}" if who else case, "method": known(case).get("method") or "not set", "models": sorted({f"{r['model']} ({r['effort']})" for r in every}), "sessions": len({r["session"] for r in every}),
             "from": rows[0]["at"] if rows else None, "to": rows[-1]["at"] if rows else None, "elapsed_seconds": seconds(rows[0]["at"], rows[-1]["at"]) if rows else 0,
             "tool_seconds": sum(seconds(asked[r["call"]]["at"], r["at"]) for r in ended if r.get("call") in asked), "waiting_for_person_seconds": sum(seconds(q["at"], answers[q["id"]]["at"]) for q in questions if q["id"] in answers),
             "replies": sum(r["replies"] for r in every), "tokens": {k: sum(r["tokens"][k] for r in every) for k in records.KINDS}, "usd": round(sum(r["usd"] for r in every), 2),
             "calls": {k: kinds[k] for k in ("shell", "rocketir", "other")}, "refused_for_spending": sum(1 for r in rows if r.get("refused")), "failed_calls": len(failed), "output_bytes": sum(r["output_bytes"] for r in sized) if sized or not ended else None,
             "output_not_measured": len(ended) - len(sized), "scripts_saved": len(scripts), "scripts_failed": sum(x["exit_code"] != 0 for x in scripts), "questions_asked": len(questions),
-            "findings": dict(collections.Counter(f["state"] for f in records.findings(case))), "biggest_outputs": [said(r) for r in sorted(sized, key=lambda r: -r["output_bytes"])[:5]], "failures": [said(r) for r in failed[:10]]}
+            "findings": dict(collections.Counter(f["state"] for f in mine(records.findings(case)))), "biggest_outputs": [said(r) for r in sorted(sized, key=lambda r: -r["output_bytes"])[:5]], "failures": [said(r) for r in failed[:10]]}
 
 
 def compare(a):
     """Runs side by side. It counts what was used and what went wrong; whether the answers are right is for a person to judge."""
-    all_of = [measure(c) for c in dict.fromkeys(a.cases)]
+    if bad := [c for c in a.cases if not re.fullmatch(CASE + f"(/{NAME})?", c)]:
+        sys.exit(f"Write a case as ir-2026-0001, or one agent of it as ir-2026-0001/lionel: {bad[0]}")
+    all_of = [measure(*c.split("/")) for c in dict.fromkeys(a.cases)]
     span = lambda s: f"{int(s) // 3600}h {int(s) % 3600 // 60:02}m" if s >= 3600 else f"{int(s) // 60}m {int(s) % 60:02}s"
     size = lambda n: "not recorded" if n is None else f"{n / 1000:,.1f} KB"
     table = [("Method", lambda m: m["method"]), ("Model (effort)", lambda m: ", ".join(m["models"]) or "nothing recorded"), ("Sessions", lambda m: m["sessions"]), ("First to last call", lambda m: span(m["elapsed_seconds"])),
