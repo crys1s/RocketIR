@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
@@ -60,6 +61,13 @@ async def check_call(ctx, call_next):
         return await call_next(ctx)
 
 
+CASE_MEMORY = os.environ.get("RIR_CASE_MEMORY", "off") == "on"      # off: its tools aren't offered and nothing mentions them
+REMEMBER = (" Case memory: recall, remember_event, remember_check, remember_theory, withdraw_memory. It outlives your session. Call recall at the start and before searching for something "
+            "someone may have checked. After each question, or about every ten steps, save all the new events and checks in one call each; don't leave it to the end, a session can stop at any time. "
+            "An empty search is a check: show that the search works with control, or it stays unproven. Save each theory with a rival, and look first for what would prove it wrong. "
+            "Working on files? Run scripts with rir-run and cite the run and the exact words it printed. Conclusions still go through record_finding.")
+
+
 mcp = MCPServer(
     "rocketir", version="0.5.0b1", middleware=[policy.audit, check_call], token_verifier=policy.Tokens(),
     auth=AuthSettings(issuer_url=policy.RESOURCE.rsplit("/", 1)[0], resource_server_url=policy.RESOURCE,
@@ -72,15 +80,16 @@ mcp = MCPServer(
         "Mention malicious payloads only briefly: location, size, hash, what starts them. Don't unpack them, explain how they work or save their content. "
         "Search for the other tools by name when you need them. Hunt: rare_values, programs_run, file_activity, user_activity, logons, "
         "process_executions, persistence_changes, hayabusa_alerts, timeline_around, search_events. Look closer: describe_data, get_record, get_run, "
-        "export_dataset. Cloud logs: cloud_activity, follow_access. Attack tools and machine speed: automation_signs. New logs: try_log_format, load_log. Findings: record_finding, revise_finding, challenge_finding, review_finding, ask_to_log, "
-        "list_findings. Starting: use_index (only if evidence is already in an OpenSearch index), start_case. Memory: recall, remember_event, remember_check, remember_theory, withdraw_memory. Decisions: ask_approval, log_reasoning. Finishing: close_item for every question and host, then draft_text. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text."))
+        "export_dataset, get_export. Cloud logs: cloud_activity, follow_access. Attack tools and machine speed: automation_signs. New logs: try_log_format, load_log. Findings: record_finding, revise_finding, challenge_finding, review_finding, ask_to_log, "
+        "list_findings. Starting: use_index (only if evidence is already in an OpenSearch index), start_case. Decisions: ask_approval, log_reasoning. Finishing: close_item for every question and host, then draft_text. When a tool breaks, searching pauses until a person says it is fixed: report the exact error, don't work around it. Team: send_message, read_messages, open_lead, claim_lead, update_lead, list_leads. Texts for approval: draft_text.")
+    + (REMEMBER if CASE_MEMORY else ""))
 
 
-START_WITH = {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning", "recall", "remember_event"}      # sent up front; the client fetches the rest when needed
+START_WITH = {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning"} | ({"recall", "remember_event"} if CASE_MEMORY else set())      # sent up front; the client fetches the rest when needed
 
 
 AFTER_GO_AHEAD = {"describe_data", "hayabusa_alerts", "logons", "process_executions", "persistence_changes", "programs_run", "file_activity", "user_activity",
-                  "search_events", "timeline_around", "get_record", "run_query", "rare_values", "export_dataset", "try_log_format", "load_log", "cloud_activity", "follow_access", "automation_signs"}
+                  "search_events", "timeline_around", "get_record", "run_query", "rare_values", "export_dataset", "get_export", "try_log_format", "load_log", "cloud_activity", "follow_access", "automation_signs"}
 NO_GO_AHEAD = "Nothing was searched. Analysis starts after your investigator has seen the evidence list and said go. Call start_case."
 
 
@@ -104,6 +113,7 @@ def whole(r: dict) -> None:
         raise Broke(f"OpenSearch lost {failed} part(s) of the index: {json.dumps(r['_shards'].get('failures', 'no detail given'), default=str)[:300]}")
 
 
+TO_SAVE = "If a record proved something, call remember_event; if you looked and found nothing, remember_check. For a decision, log_reasoning." if CASE_MEMORY else "If you made a decision or dropped a theory, call log_reasoning; if a record proved something, record_finding."
 LOG_EVERY = 15                       # searches without a reasoning entry before a reminder
 searches_since: dict[tuple, int] = {}
 
@@ -132,7 +142,7 @@ def tool(hints, description=None):
                                             "Searching is paused until they say it is fixed. Don't retry, repair or work around it.")
             if search:
                 n = searches_since[caller()] = searches_since.get(caller(), 0) + 1
-                extra = [f"{n} searches since you last wrote anything down. If a record proved something, call remember_event; if you looked and found nothing, remember_check. For a decision, log_reasoning. If nothing is new, carry on."] if n >= LOG_EVERY else []
+                extra = [f"{n} searches since you last wrote anything down. {TO_SAVE} If nothing is new, carry on."] if n >= LOG_EVERY else []
                 if isinstance(result, Answer):
                     result.audit_id = policy.current_call.get()
                     result.notes += extra
@@ -301,7 +311,7 @@ def case_status() -> dict:
     return {**team, "still_open": records.still_open(to_close(case)), "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
             "evidence_integrity": policy.integrity(case), "other_logs": {k: {a: b for a, b in v.items() if a != "fields" or not v.get("cloud")} for k, v in others.items() if v["status"] not in ("not_loaded", "part_of")},
             "files_nobody_has_read": {r["name"]: {"files": r["files"], "bytes": r["bytes"]} for r in groups} if (groups := records.unread(others)) else {k: {"bytes": v["bytes"]} for k, v in others.items() if v["status"] == "not_loaded"},
-            "memory": f"{sum(not e['gone'] for e in casememory.entries(case).values())} entries. Call recall before searching.", "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
+            **({"memory": f"{sum(not e['gone'] for e in casememory.entries(case).values())} entries. Call recall before searching."} if CASE_MEMORY else {}), "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
             "your_unanswered_questions": [{k: q[k] for k in ("id", "question")} for q in board.questions(case) if q["agent"] == me and not q["answer"]],
             "reminder": "A count of 0 means none were seen. It does not prove none existed."}
 
@@ -1066,7 +1076,7 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
                    ip: str | None = None, start: Start = None, end: End = None,
                    query: Annotated[dict | None, Field(description="Your own query, as in run_query. Combined with any other filters.")] = None) -> dict:
     """Write every matching record to a JSONL file you can analyze with a script. Returns its path, exact row
-    count and field names. Your script should print rows read and rows matched."""
+    count and field names, or an export_id for get_export if it is large. Your script should print rows read and rows matched."""
     case, me = caller()
     f = filters(text, event_ids, data_type, command_contains, path_contains, user, ip)
     if source != "both":
@@ -1077,48 +1087,94 @@ def export_dataset(why: Annotated[str, Field(description="The question this data
             f.append(c.query(query))
     except ownquery.BadQuery as e:
         return {"status": "bad_query", "notes": [str(e)]}
-    folder = EXPORTS / case
-    name = f"ds-{uuid.uuid4().hex[:10]}.jsonl"
-    part = folder / f".{name}.part"
+    running = [x for x, job in exports.items() if (job["case"], job["agent"]) == (case, me) and not job["done"].is_set()]
+    if len(running) >= MOST_EXPORTS:
+        raise Refused(f"{len(running)} of your exports are still being written. Collect one with get_export first: {', '.join(running)}.")
     try:
         index, notes = require(image)
         notes = uncollected(c.channels, image) + notes
         q = build(f, image, start, end)
         expected = client().count(index=index, body={"query": q})["count"]
-        if expected == 0:
-            return {"status": "no_results", "rows": 0, "notes": notes}
-        if expected > MAX_EXPORT:
-            return {"status": "search_failed", "rows": expected, "notes": [f"Over the {MAX_EXPORT:,} row limit. Narrow it by time, host or type."]}
+    except NotReady as e:
+        return {"status": e.status, "notes": [e.note]}
+    except RequestError as e:
+        return {"status": "bad_query", "notes": [f"OpenSearch refused it: {why_refused(e)}"]}
+    except Exception as e:
+        raise broke(e)
+    if expected == 0:
+        return {"status": "no_results", "rows": 0, "notes": notes}
+    if expected > MAX_EXPORT:
+        return {"status": "search_failed", "rows": expected, "notes": [f"Over the {MAX_EXPORT:,} row limit. Narrow it by time, host or type."]}
+    export_id = f"ds-{uuid.uuid4().hex[:10]}"
+    exports[export_id] = job = {"case": case, "agent": me, "why": why, "index": index, "query": q, "expected": expected, "rows": 0, "notes": notes, "done": threading.Event(), "result": None, "error": None}
+    threading.Thread(target=write_export, args=(export_id, job), daemon=True).start()
+    return collect(export_id, job)
+
+
+EXPORT_WAIT = float(os.environ.get("RIR_EXPORT_WAIT", 20))      # an agent's client gives up on a call after about a minute
+MOST_EXPORTS = 3                                                # at once, for one agent
+exports: dict[str, dict] = {}
+
+
+def write_export(export_id: str, job: dict) -> None:
+    """Runs in its own thread, so a large export doesn't depend on how long the agent waits."""
+    folder = EXPORTS / job["case"]
+    part = folder / f".{export_id}.jsonl.part"
+    try:
         folder.mkdir(parents=True, exist_ok=True)
-        rows, fields, digest = 0, {}, hashlib.sha256()
+        fields, digest = {}, hashlib.sha256()
         with open(part, "wb") as out:
-            for hit in helpers.scan(client(), index=index, query={"query": q, "_source": {"excludes": ["raw", "run_id"]}},
+            for hit in helpers.scan(client(), index=job["index"], query={"query": job["query"], "_source": {"excludes": ["raw", "run_id"]}},
                                     size=2000, raise_on_error=True, clear_scroll=False, request_timeout=120):
                 doc = {"ref": hit["_id"], **hit["_source"]}
                 line = (json.dumps(doc, ensure_ascii=False) + "\n").encode()
                 out.write(line)
                 digest.update(line)
-                rows += 1
+                job["rows"] += 1
                 for k in doc:
                     fields[k] = fields.get(k, 0) + 1
-        if rows != expected:
-            part.unlink()
-            raise Broke(f"Expected {expected} rows but got {rows}. Export discarded.")
+        if job["rows"] != job["expected"]:
+            raise Broke(f"Expected {job['expected']} rows but got {job['rows']}. Export discarded.")
         os.chmod(part, 0o444)
-        part.rename(folder / name)
-    except NotReady as e:
-        return {"status": e.status, "notes": [e.note]}
-    except RequestError as e:
-        part.unlink(missing_ok=True)
-        return {"status": "bad_query", "notes": [f"OpenSearch refused it: {why_refused(e)}"]}
+        part.rename(folder / f"{export_id}.jsonl")
+        with exports_log, open(folder / "datasets.jsonl", "a") as log:
+            log.write(json.dumps({"at": now(), "agent": job["agent"], "file": f"{export_id}.jsonl", "why": job["why"], "rows": job["rows"], "sha256": digest.hexdigest(), "query": job["query"]}) + "\n")
+        job["result"] = {"status": "ok", "path": f"/exports/{export_id}.jsonl", "rows": job["rows"], "sha256": digest.hexdigest(), "rows_having_each_field": fields, "notes": job["notes"]}
     except Exception as e:
         part.unlink(missing_ok=True)
-        raise broke(e)
-    with open(folder / "datasets.jsonl", "a") as log:
-        log.write(json.dumps({"at": now(), "agent": me, "file": name, "why": why, "rows": rows,
-                              "sha256": digest.hexdigest(), "query": q}) + "\n")
-    return {"status": "ok", "path": f"/exports/{name}", "rows": rows, "sha256": digest.hexdigest(),
-            "rows_having_each_field": fields, "notes": notes}
+        job["error"] = e
+    finally:
+        job["done"].set()
+
+
+exports_log = threading.Lock()
+
+
+def collect(export_id: str, job: dict) -> dict:
+    """The finished export, or how far it has got."""
+    if not job["done"].wait(EXPORT_WAIT):
+        return {"status": "running", "export_id": export_id, "rows_so_far": job["rows"], "rows_expected": job["expected"],
+                "next": "It is still being written. Carry on with other work, then call get_export with this id. Don't start it again."}
+    if isinstance(job["error"], RequestError):
+        return {"status": "bad_query", "notes": [f"OpenSearch refused it: {why_refused(job['error'])}"]}
+    if job["error"]:
+        raise broke(job["error"])
+    return job["result"]
+
+
+@tool(READ)
+def get_export(export_id: Annotated[str, Field(pattern=r"^ds-[0-9a-f]{10}$", description="From export_dataset")]) -> dict:
+    """Collect an export that was still being written. Returns its path, exact row count and field names once it is complete."""
+    case, _ = caller()
+    job = exports.get(export_id)
+    if job and job["case"] == case:
+        return collect(export_id, job)
+    log = EXPORTS / case / "datasets.jsonl"                     # finished before the server last restarted
+    for line in log.read_text().splitlines() if log.exists() else []:
+        d = json.loads(line)
+        if d["file"] == f"{export_id}.jsonl":
+            return {"status": "ok", "path": f"/exports/{d['file']}", "rows": d["rows"], "sha256": d["sha256"]}
+    raise Refused(f"No export {export_id} in this case. If the server restarted while writing it, it was lost: call export_dataset again.")
 
 
 # ── findings ─────────────────────────────────────────────────────────────────
@@ -1447,7 +1503,7 @@ def how_much(case: str, s: dict) -> dict:
     notes, rows, args, limits = said.get("notes") or [], said.get("rows"), s["args"], []
     part = next((n for n in notes if n.startswith(("Showing ", "Looked at the 1,000 rarest"))), None)
     total = said.get("total", s["matched"])
-    if s["tool"] == "export_dataset":
+    if s["tool"] in ("export_dataset", "get_export"):
         part = "It only wrote a file. Cite the run of the script that read it, in runs"
     elif s["tool"] == "run_query" and total and not rows:
         counts = said.get("aggs") or {}
@@ -1520,6 +1576,10 @@ class Check(Given):
     why_changed: WhyChanged = None
 
 
+def memory_tool(hints):
+    return tool(hints) if CASE_MEMORY else lambda fn: fn
+
+
 def save_each(items: list, save) -> dict:
     """Save what can be saved. One wrong entry doesn't lose the others."""
     out = []
@@ -1536,7 +1596,7 @@ def save_each(items: list, save) -> dict:
     return {"status": "saved" if not bad else "refused" if bad == len(out) else "partly_saved", "entries": out, **({"next": "Fix and resend only the refused entries."} if 0 < bad < len(out) else {})}
 
 
-@tool(ADD)
+@memory_tool(ADD)
 def remember_event(events: Annotated[list[Event], Field(min_length=1, max_length=25)]) -> dict:
     """Put events on the case's shared timeline as soon as records show them, all the new ones in one call. This is the case's memory: it outlives
     a long session, and teammates and later sessions start from it. For what you concluded, use record_finding."""
@@ -1567,7 +1627,7 @@ def save_event(case: str, e: Event) -> dict:
     return noted(kept, at=kept["at"], host=kept["host"])
 
 
-@tool(ADD)
+@memory_tool(ADD)
 def remember_check(checks: Annotated[list[Check], Field(min_length=1, max_length=25)]) -> dict:
     """Remember where you looked and what that proves, most of all when you found nothing. Send all the new ones in one call, one for each host.
     The server checks that the search showed everything it matched, because a cut-off list can't prove something isn't there."""
@@ -1625,7 +1685,7 @@ def save_check(case: str, c: Check) -> dict:
     return noted(e, verdict=verdict, limits_added_by_the_server=limits, next="" if proven or result != "nothing" else "Run the same search for something you know is there, then save this again with control and replaces. If this one already shows such a thing, add control_shown.")
 
 
-@tool(ADD)
+@memory_tool(ADD)
 def remember_theory(statement: Annotated[str, Field(min_length=15, max_length=400, description="One explanation that could turn out to be wrong")],
                     would_be_wrong_if: Annotated[str, Field(min_length=15, max_length=500, description="What you would find if it were false")],
                     state: Annotated[Literal["open", "likely", "dropped"], Field(description="likely needs support, and a search that tried to disprove it. dropped keeps it on file with the reason")],
@@ -1639,14 +1699,14 @@ def remember_theory(statement: Annotated[str, Field(min_length=15, max_length=40
     return noted(t, version=t["version"], state=state, next="Now look for what would prove it wrong, and save what you find." if state == "open" else "")
 
 
-@tool(ADD)
+@memory_tool(ADD)
 def withdraw_memory(id: str, why: Annotated[str, Field(min_length=10, max_length=500)]) -> dict:
     """Stop counting an entry that turned out to be wrong. It stays on file. You get the theories that rested on it, to look at again."""
     shaken = casememory.withdraw(id, why)
     return {"status": "saved", "id": id, "look_again_at": shaken}
 
 
-@tool(READ)
+@memory_tool(READ)
 def recall(about: Annotated[str | None, Field(max_length=200, description="Words that must all appear, such as an address or file name")] = None,
            kind: Literal["event", "check", "theory"] | None = None, phase: Literal[casememory.PHASES] | None = None,
            host: Annotated[str | None, Field(max_length=100)] = None, id: Annotated[str | None, Field(description="One entry, with everything in it")] = None,
@@ -1863,6 +1923,8 @@ async def texts(request):
 
 
 def app():
+    for part in EXPORTS.glob("*/.ds-*.jsonl.part"):              # an export the last restart cut off
+        part.unlink(missing_ok=True)
     hosts = [policy.RESOURCE.split("//")[1].split("/")[0], *filter(None, os.environ.get("RIR_ALLOWED_HOSTS", "").split(","))]
     return policy.Gate(mcp.streamable_http_app(stateless_http=True, json_response=True,
                                                transport_security=TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[])), hosts)

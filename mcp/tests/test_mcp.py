@@ -11,7 +11,7 @@ s = socket.socket(); s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]; s.clos
 LAB, OTHER, GONE, FLEET = (f"ir-{time.gmtime().tm_year}-{n:04d}" for n in range(1, 5))      # case.py numbers cases by the year
 for d in (f"state/{LAB}", f"state/{OTHER}", f"state/{FLEET}", "img3", "out3", "exports", "findings", "audit", "secrets/mcp", "evidence", "processed", "img", "out", "img2", "out2"):
     (D / d).mkdir(parents=True)
-os.environ.update(RIR_STATE=f"{D}/state", RIR_EXPORTS=f"{D}/exports", RIR_FINDINGS=f"{D}/findings", RIR_AUDIT=f"{D}/audit",
+os.environ.update(RIR_CASE_MEMORY="on", RIR_STATE=f"{D}/state", RIR_EXPORTS=f"{D}/exports", RIR_FINDINGS=f"{D}/findings", RIR_AUDIT=f"{D}/audit",
                   RIR_TOKENS=f"{D}/secrets/mcp/tokens.json", RIR_DATA=str(D), RIR_CUSTODY=f"{D}/custody", RIR_REPORTS=f"{D}/reports", RIR_EVIDENCE=f"{D}/evidence", RIR_LOADER_WAIT="20", RIR_NFS_FILE=f"{D}/nfs", RIR_URL=f"https://localhost:{PORT}/mcp",
                   OPENSEARCH_USER="rir_read", OPENSEARCH_PASS="x")
 import httpx2 as httpx
@@ -373,6 +373,36 @@ class T(unittest.TestCase):
             q = lambda **k: self.call("run_query", tok, why="clock note", query={"match_all": {}}, **k)["notes"]
             self.assertTrue(any("312 s ahead" in n for n in q())); self.assertFalse(any("312 s ahead" in n for n in q(image="PC1.E01")))
         finally: p.write_text(was)
+
+    def test_a_large_export_goes_on_in_the_background(self):
+        import server
+        from unittest import mock
+        real, hold = server.helpers.scan, threading.Event()
+        def slow(*a, **k): hold.wait(20); yield from real(*a, **k)
+        ask = lambda n=4624, tok=None: self.call("export_dataset", tok, why="who logs on", image="DC01.E01", event_ids=[n])
+        with mock.patch.object(server.helpers, "scan", slow), mock.patch.object(server, "EXPORT_WAIT", 0.2):
+            e = ask(); self.assertEqual(e["status"], "running"); self.assertNotIn("path", e); self.assertGreater(e["rows_expected"], 50); self.assertEqual(self.call("get_export", export_id=e["export_id"])["status"], "running")
+            self.assertEqual(self.call("logons")["status"], "ok")                                                    # the server answers others meanwhile
+            more = [ask() for _ in range(2)]; self.assertIn("still being written", ask()["note"]); self.assertEqual(ask(tok=self.maya)["status"], "running")      # a limit for each agent, not for the case
+            rival = token(OTHER, "rex"); self.assertIn("No export", self.call("get_export", rival, export_id=e["export_id"])["note"]); run("shut-off", OTHER, "rex")
+            hold.set(); end = time.time() + 20
+            while (got := self.call("get_export", export_id=e["export_id"]))["status"] == "running" and time.time() < end: pass
+        self.assertEqual((got["status"], got["rows"]), ("ok", e["rows_expected"])); p = D / f"exports/{LAB}" / Path(got["path"]).name; self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), got["sha256"]); self.assertEqual(len(p.read_text().splitlines()), got["rows"])
+        self.assertTrue(all(server.exports[x["export_id"]]["done"].wait(20) for x in more)); server.exports.pop(e["export_id"]); self.assertEqual(self.call("get_export", export_id=e["export_id"])["rows"], got["rows"])      # after a restart
+        self.assertIn("call export_dataset again", self.call("get_export", export_id="ds-0000000000")["note"])
+
+    def test_a_failed_background_export_says_so(self):
+        import server
+        from unittest import mock
+        job = dict(case=LAB, agent="a", why="x", index="i", query={}, expected=2, rows=0, notes=[], done=threading.Event(), result=None, error=None)
+        with mock.patch.object(server.helpers, "scan", lambda *a, **k: iter([{"_id": "1", "_source": {}}])): server.write_export("ds-aaaaaaaaaa", job)
+        with self.assertRaisesRegex(server.Broke, "Expected 2 rows but got 1"): server.collect("ds-aaaaaaaaaa", job)
+        self.assertFalse(list((D / "exports").rglob("*aaaaaaaaaa*")))
+
+    def test_case_memory_is_off_unless_turned_on(self):
+        code = "import asyncio,server; t={x.name for x in asyncio.run(server.mcp.list_tools())}; print(sorted(x for x in t if 'remember' in x or x in ('recall','withdraw_memory')), 'remember' in server.mcp.instructions + server.TO_SAVE, len(t), len(server.mcp.instructions) < 4096)"
+        ask = lambda **k: subprocess.run([sys.executable, "-W", "ignore", "-c", code], cwd=ROOT / "mcp", env={**{x: y for x, y in os.environ.items() if x != "RIR_CASE_MEMORY"}, **k}, capture_output=True, text=True, check=True).stdout.split("] ")
+        off, on = ask(), ask(RIR_CASE_MEMORY="on"); self.assertEqual(off[0], "["); self.assertIn("False", off[1]); self.assertEqual(on[0].count("'"), 10); self.assertIn("True", on[1]); self.assertTrue(off[1].endswith("True\n") and on[1].endswith("True\n"))
 
     def test_export_is_exact(self):
         e = self.call("export_dataset", why="who logs on", image="DC01.E01", event_ids=[4624])

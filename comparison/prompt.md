@@ -31,6 +31,6 @@ Answer each question. Give times in UTC. For each answer give the evidence (file
 
 Then build one timeline covering both machines, in time order, with these columns: time (UTC), machine, phase, what happened, evidence, how sure you are. Use these phases: initial access, malicious activity (running programs, moving between machines, turning off defences, hiding traces), persistence, and exfiltration (collecting, archiving and sending files out). If a phase has no evidence, say so and say what you checked. Keep what a record shows apart from what you infer.
 
-Save the answers and the timeline as answers.md in your workspace, with the timeline first. While you work, keep the case memory with remember_event, remember_check and remember_theory, and run scripts with rir-run so you can cite them. Write answers.md at the end from recall. This comparison uses the memory and answers.md, not record_finding. Save every script you run there too.
+Save the answers and the timeline as answers.md in your workspace, with the timeline first. Run scripts with rir-run so you can cite them. This comparison uses answers.md, not record_finding, so leave the case's questions and hosts open: don't call close_item. Save every script you run there too.
 At the end, list: scripts written, scripts that failed first time, questions you could not answer and why.
 ```

@@ -281,7 +281,9 @@ Edit them freely, then run it and `sift/setup-sift.sh` again.
 
 ## Case memory
 
-A long investigation outgrows any one conversation. The server keeps what the case has learned, so a later session or a teammate starts from it.
+**Off by default.** To turn it on, put `RIR_CASE_MEMORY=on` in the host's `.env` and run `sudo docker compose up -d`. In tests within one session it cost 20 to 45% more and the answers were no better. It is meant for cases that outlast a session or are shared by several agents. Turning it off keeps what was saved.
+
+A long investigation outgrows any one conversation. The server can keep what the case has learned, so a later session or a teammate starts from it.
 
 | Entry | Holds | The server checks |
 |---|---|---|
@@ -290,7 +292,7 @@ A long investigation outgrows any one conversation. The server keeps what the ca
 | Theory (`remember_theory`) | An explanation, with entries for and against it, and what would prove it wrong | "Likely" needs support and an attempt to disprove it. It can't rest on another theory |
 
 `recall` returns a short overview, or the entries that match a word, phase, host or kind. What doesn't fit is counted, not dropped in silence.
-Agents save several entries in one call, and a wrong one doesn't lose the rest. On the agent machine, the call log reminds an agent after every 12 commands without saving.
+Agents save several entries in one call, and a wrong one doesn't lose the rest. On the agent machine, the call log reminds an agent after every 12 commands without saving, once it has used the memory.
 Nothing is deleted: `withdraw_memory` and `replaces` stop an entry from counting, and theories that rested on it are marked to look at again.
 Read it yourself at `/srv/rir/exports/<case>/case_memory.md`. These are agents' working notes. Only you can turn a finding into a case finding.
 
@@ -371,10 +373,10 @@ Evidence text that starts with `=` stays text in Excel. If you save a sheet as C
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
 
-- Seven tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval`, `log_reasoning`, `recall` and `remember_event`. Together they are about 12,500 characters.
+- Five tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval` and `log_reasoning`. Together they are about 8,300 characters. Case memory adds two more, about 4,200 characters, when it is on.
 - 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
 
-Measured with Claude Code 2.1.358, before the last four of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
+Measured with Claude Code 2.1.358, before the last two of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000
 if every tool were loaded, and 12,000 for the skeptic. Codex and older Ollama versions may load everything.
 
 ## How the agent queries OpenSearch

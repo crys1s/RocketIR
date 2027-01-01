@@ -65,6 +65,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-097 | The server kept opening new connections to the database under load | It reuses them |
 | RIR-113 | The agent couldn't work on copies of evidence, and you couldn't see its files | It has its own work folders, linked in your home folder for you to read, and can share one read-only evidence source |
 | RIR-115 | The agent stopped if your terminal closed or the connection dropped | It keeps running. Type `rir` to come back to it |
+| RIR-121 | Copying a large set of records to a file failed after 60 seconds | It carries on in the background, and the agent collects it when it is ready. Not yet tried by a real agent |
 | RIR-120 | Agents saved to case memory only near the end, and the server refused good "nothing found" checks | They can save many entries at once, one script can prove its own search works, and they are reminded every 12 commands. Not yet tried by a real agent |
 | RIR-119 | The server's own tests stopped working when the year changed to 2027 | They work in any year. RocketIR itself was fine |
 | RIR-118 | Agents were asked to decode and describe malware in more detail than a case needs, which may have led the model's safeguards to stop two runs | They mention it briefly: where it is, its hash and what starts it. Not yet tried by a real agent |

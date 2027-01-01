@@ -58,6 +58,7 @@ class T(unittest.TestCase):
     def test_scripts_without_saving_get_a_reminder(self):
         spec = importlib.util.spec_from_file_location("call_log", Path(__file__).parent.parent / "call-log.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         did = lambda tool, who="ann", **k: m.reminder(who, {"hook_event_name": "PostToolUse", "tool_name": tool, "session_id": "s1", **k})
+        self.assertFalse(any(did("Bash") for _ in range(40))); did("mcp__rocketir__recall")      # no reminder while memory is off
         self.assertFalse(any(did("Bash") for _ in range(11))); self.assertIsNone(did("Read")); self.assertIsNone(did("Bash", "bob")); self.assertIsNone(did("Bash", agent_type="finding-skeptic")); self.assertIsNone(did("Bash", hook_event_name="PreToolUse"))
         self.assertIn("12 commands", did("Bash")); self.assertIsNone(did("Bash")); did("mcp__rocketir__remember_event"); self.assertFalse(any(did("Bash") for _ in range(11))); self.assertTrue(did("Bash"))
         self.assertFalse(any(did("Bash") for _ in range(11))); self.assertIn("24 commands", did("Bash"))

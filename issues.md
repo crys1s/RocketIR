@@ -449,10 +449,18 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-121 Large exports failed after 60 seconds (high, fixed, not yet tried by a real agent)
+
+- **Seen:** on 31 December 2026, four times in two Opus 5.6 runs. Claude Code gives up on a call after 60 seconds. The server writes about 4,000 records a second, so anything over roughly 240,000 failed, though the limit is 2 million. The agents got "The operation timed out." and read the disk images directly instead.
+- **Fix:** `export_dataset` writes in the background. If it isn't done in 20 seconds (`RIR_EXPORT_WAIT`), it returns `running` with an `export_id`, and `get_export` collects the file. An agent can have three going at once. The row count and hash are checked as before, and an unfinished file is never shown.
+- **Remaining limits:** a restart of the server loses an export that is still being written; the agent is told to start it again. Other slow tools still wait in the foreground.
+- **Test:** `test_a_large_export_goes_on_in_the_background`, `test_a_failed_background_export_says_so`, `test_export_is_exact`
+
 ### RIR-120 Case memory was filled too late, and refused good checks (medium, fixed, not yet tried by a real agent)
 
 - **Seen:** on 31 December 2026, in four runs with memory. Both plaso runs saved nothing in the first half of their work. 34 of 75 checks were refused, mostly because one script printed both the search and a known normal entry. Each entry took its own call, so one run made 156 calls against 72 without memory. Where the runs can be compared, memory cost 20 to 45% more, and the answers were no better.
 - **Fix:** `remember_event` and `remember_check` take a list, and check each entry on its own. A search or script can be its own control, with `control_shown` copied from its output. `call-log.py` counts commands and, through the hook, reminds the agent after every 12 without saving.
+- **Since then:** case memory is off unless the host sets `RIR_CASE_MEMORY=on`, because these runs didn't show that it helps. Its rules now come from the server, so agent machines need no change either way.
 - **Remaining limits:** the server can't judge whether `control_shown` comes from the same part of a script as the search. The reminder is advice. It doesn't reach Codex, which has no hook. Whether memory helps a new session take over hasn't been measured.
 - **Test:** `test_one_search_can_be_its_own_control`, `test_memory_saves_many_at_once`, `test_scripts_without_saving_get_a_reminder`, `test_the_hook_passes_a_reminder_on_and_still_blocks`
 

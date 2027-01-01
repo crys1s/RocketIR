@@ -142,6 +142,7 @@ services:
       OPENSEARCH_USER: rir_read
       OPENSEARCH_PASS: ${RIR_READ_PASS}
       OPENSEARCH_VERIFY: "false"
+      RIR_CASE_MEMORY: ${RIR_CASE_MEMORY:-off}      # on: agents keep a shared memory of events, checks and theories
       RIR_ASK_ABOVE_MB: ${RIR_ASK_ABOVE_MB:-1000}      # a load over this many MB needs an investigator's yes
       RIR_URL: https://${RIR_MCP_NAME}:8443/mcp
     volumes:

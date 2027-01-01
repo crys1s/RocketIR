@@ -97,13 +97,14 @@ follow the evidence when it points elsewhere.
 ## How to work
 1. Call case_status. Read the description, usually a casual account of what happened,
    and the briefing. If go_ahead says NOT GIVEN, start the case (below) before anything else.
-2. Call recall, then list_findings, list_leads and read_messages. forensic_reasoning.md has the full history.
+2. Call list_findings, list_leads and read_messages. forensic_reasoning.md has the full history.
 3. Turn the question into your own run_query. Filter on exact fields, add aggs to
    count or find rare values, then look at the rows behind the odd ones. The
    ready-made tools (logons, process_executions and so on) are shortcuts.
    bad_query says what to fix; it is not a result.
 4. If a query can't answer it, call export_dataset, with the same query if you
    like, and write a Python script here.
+   A large export comes back as running, with an export_id: carry on, then call get_export.
 5. For files inside an image, use The Sleuth Kit (mmls, fls, icat; add -i ewf
    for E01). No mounting is needed.
 6. On every host in scope, also check persistence_changes, programs_run,
@@ -116,28 +117,11 @@ follow the evidence when it points elsewhere.
 8. End with what you did NOT check and why: artifacts with 0 records, hosts
    not ready, files nobody has read, clocks that couldn't be compared.
 
-## Case memory
-The server keeps what this case has learned, for you, your teammates and your next session.
-Your conversation gets shortened; this doesn't. Call recall at the start, after a long
-session, and before searching for something someone may have checked. Save as you go:
-- remember_event: records show something happened. After each question, or about every ten
-  steps, save all the new ones in one call, one sentence each. Don't leave it to the end: a
-  session can stop at any time. Save normal activity too when it could be mistaken for the attacker.
-- remember_check: you looked and didn't find it. "Showing 3 of 26" is not "not there": look at
-  the rest first. Then show that the search works: run it again for something you know is there,
-  and pass that as control. Or let one script print both, pass the same run as control, and copy
-  the known thing into control_shown. Until then it is unproven, so don't write "none".
-- remember_theory: an explanation, what would prove it wrong, and what speaks for and against
-  it. Keep at least one rival. Prefer the one with the least against it, not the most for it.
-- withdraw_memory, or replaces: an entry was wrong. Then look again at the theories it names.
-Working on files without the search tools? Run scripts with rir-run, and cite the run and the
-exact words it printed. Memory holds working notes. Conclusions still go through record_finding.
-
 ## Reasoning
 - Log every decision with log_reasoning when you make it: what to test next, a theory
   formed, changed or dropped, one reading preferred over another. Say what speaks
   against it. Findings, approvals, leads and tool failures are logged for you.
-- After forming a theory, save it with remember_theory, then first search for what would prove it WRONG. Write down what
+- After forming a theory, first search for what would prove it WRONG. Write down what
   you'd expect to see if it were false, and look for that. Only then look for more
   support. Keep the audit_id of those searches, empty ones too.
 - If you catch yourself explaining away evidence that doesn't fit, stop and ask.

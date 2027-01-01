@@ -16,19 +16,22 @@ LARGEST = 32 * 1024 * 1024
 KEPT, PRICES = LOG.parent / "usage", spending.Prices(Path(__file__).with_name("prices.json"))
 meters, lock = {}, threading.Lock()
 REMIND_EVERY, unsaved = 12, {}                  # commands each session has run since it last saved anything
-SAVES = {"remember_event", "remember_check", "remember_theory", "withdraw_memory", "record_finding", "revise_finding", "log_reasoning"}
+SAVES = {"remember_event", "remember_check", "remember_theory", "withdraw_memory"}
 
 
 def reminder(account: str, event: dict) -> str | None:
-    """The server reminds an agent that only searches. It can't see scripts, so this counts those. Helper agents don't keep the memory."""
+    """The server reminds an agent that only searches. It can't see scripts, so this counts those, once the agent has used case memory,
+    which is off unless the host turned it on. Helper agents don't keep the memory."""
     if event.get("hook_event_name") != "PostToolUse" or event.get("agent_type"):
         return None
     who, tool = (account, str(event.get("session_id"))), str(event.get("tool_name", ""))
     with lock:
         if tool.removeprefix("mcp__rocketir__") in SAVES:
             unsaved[who] = 0
-        elif tool == "Bash":
-            unsaved[who] = unsaved.get(who, 0) + 1
+        elif tool == "mcp__rocketir__recall":
+            unsaved.setdefault(who, 0)
+        elif tool == "Bash" and who in unsaved:
+            unsaved[who] += 1
             if unsaved[who] % REMIND_EVERY == 0:
                 return (f"{unsaved[who]} commands since you last saved anything to case memory. If this session stopped now, what you learned would be lost. Save it now, in one call each: "
                         "remember_event with every event your output has shown, remember_check for what you looked for and didn't find. If nothing is new, carry on.")

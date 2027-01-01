@@ -7,6 +7,13 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 1 January 2027: large exports, and case memory off by default
+
+- Large exports carry on in the background. `export_dataset` returns an `export_id`, and the new `get_export` collects the file (RIR-121).
+- Case memory is off by default. Turn it on with `RIR_CASE_MEMORY=on` in `.env`. Saved entries are kept.
+- The comparison prompt tells agents to leave the case's questions open, because they can't be closed without findings.
+- **To update:** rebuild the host, then run `setup-sift.sh` again on each agent machine.
+
 ### 1 January 2027: saving to case memory is easier
 
 - Agents save several events or checks in one call. `remember_event` takes `events` and `remember_check` takes `checks` (RIR-120).
