@@ -35,7 +35,7 @@ def sha(path):
 
 
 def execute(path, args, limit=3600):
-    runner = ["python3"] if os.path.basename(path) == "rir-plaso" else RUNNERS.get(os.path.splitext(path)[1])
+    runner = ["python3"] if os.path.basename(path) in ("rir-plaso", "rir-timeline") else RUNNERS.get(os.path.splitext(path)[1])
     if runner is None: sys.exit(f"Can't run {path}: use a .py, .sh, .pl or .awk file")
     began = time.time()
     try:

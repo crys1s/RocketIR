@@ -8,7 +8,9 @@
       "Read(//source/**)",
       "Read(//exports/**)",
       "Read(//cases/**)",
-      "Read(//opt/rir/guides/**)"
+      "Read(//opt/rir/guides/**)",
+      "Read(//etc/claude-code/.claude/skills/**)",
+      "Skill"
     ],
     "deny": [
       "WebFetch",
@@ -28,7 +30,6 @@
       "EnterWorktree",
       "ExitWorktree",
       "NotebookEdit",
-      "Skill",
       "RemoteTrigger"
     ],
     "disableBypassPermissionsMode": "disable",
@@ -36,6 +37,15 @@
     "disableAutoMode": "disable"
   },
   "allowManagedPermissionRulesOnly": true,
+  "strictPluginOnlyCustomization": [
+    "skills"
+  ],
+  "disableBundledSkills": true,
+  "disableSkillShellExecution": true,
+  "skillOverrides": {
+    "doctor": "off",
+    "plugin-authoring": "off"
+  },
   "allowManagedHooksOnly": true,
   "hooks": {
     "PreToolUse": [

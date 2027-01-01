@@ -369,6 +369,33 @@ agent can draft the summary, and you approve it in `rir-ok`. If an approved find
 
 Evidence text that starts with `=` stays text in Excel. If you save a sheet as CSV that protection is lost.
 
+### A timeline while you work
+
+Ask the agent for a timeline, or type `/timeline`. It writes `output/timeline.xlsx` in its workspace, which you can open from `~/<case>`:
+Timestamp (UTC), Data type, Finding or event description, Confirmed or suspected, Raw event log, Finding ID.
+
+- **Confirmed** means the raw event in that row says it. **Suspected** means the agent worked it out; the Sources sheet says how.
+- The time and the raw event are copied from the evidence by `rir-timeline`, not written by the agent. It refuses a confirmed row that
+  names an address, file or path its event doesn't contain.
+- It can't judge meaning. Ask "check the timeline against the raw events", or type `/timeline-check`, before you rely on it.
+- Without findings on the server, as when only `.plaso` files are used, findings are numbered P-1, P-2 and kept only in the workbook.
+- Save it as Excel, not CSV: in a CSV, evidence that starts with `=` can run as a formula.
+
+## Skills: the same output every time
+
+When you like an output, say "make this a skill". The agent writes the steps to `skills/<name>` in its workspace and tries them.
+Nothing is used until an administrator has read and installed it:
+
+```bash
+sudo rir-skill add /cases/ir-2026-0001/lionel/skills/host-summary
+```
+
+- Restart the agent, then ask for the output, or type `/host-summary`. `rir-skill list` shows what is installed, `sudo rir-skill remove` takes one away.
+- **Read it first.** The agent may have been reading an attacker's text. `rir-skill` refuses addresses, case numbers, computer names and
+  hidden characters, but can't recognise every name or judge the steps.
+- To keep a skill after you restore a snapshot, copy its folder to `sift/skills` in this repository. `setup-sift.sh` installs what is there.
+- Skills in the agent's own folders are ignored, so an agent can't give itself new instructions.
+
 ## What the model is sent at the start
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:

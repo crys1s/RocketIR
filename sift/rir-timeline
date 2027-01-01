@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Make an Excel timeline whose raw events come from the evidence, not from you.
+
+    rir-timeline build output/timeline.json     writes output/timeline.xlsx, and refuses rows their record doesn't support
+    rir-timeline check output/timeline.xlsx     reads every record again and compares it with the workbook
+
+Columns: Timestamp (UTC), Data type, Finding or event description, Confirmed or suspected, Raw event log, Finding ID.
+You write only the description, the status and the finding. The tool fills in the time, the data type and the raw event.
+
+timeline.json is a list of rows:
+  {"ref": "<record ref from the server>", "what": "...", "status": "confirmed", "finding": "F-1a2b3c4d"}
+  {"plaso": "WS-07", "id": 2777, "what": "...", "status": "confirmed", "finding": "P-1"}        id from rir-plaso search
+  {"at": "2026-11-13T01:57:00Z", "host": "FS01", "what": "...", "status": "suspected", "why": "..."}   no record shows it
+- confirmed: the row's own record says this. The record must contain every address, path, file name, account and hash in "what".
+- suspected: you worked it out, or the record shows only something close. Say how in "why". A row without a record is always suspected.
+- One event per row. If a sentence needs two records, make two rows.
+- "pick": "Creation Time" chooses one of a record's times, if it has several different ones.
+- finding: the finding's id on the server. Without a server copy, use P-1, P-2 and so on, and name them in a second list:
+  {"rows": [...], "findings": {"P-1": "Script downloaded and run on WS-07"}}. Leave it out if the row belongs to no finding."""
+import base64, binascii, datetime, hashlib, json, os, re, sqlite3, ssl, sys, urllib.error, urllib.request, zipfile, zlib
+from xml.sax.saxutils import escape
+import xml.etree.ElementTree as ET
+
+COLUMNS = [("Timestamp (UTC)", 24), ("Data type", 26), ("Finding or event description", 60), ("Confirmed or suspected", 15), ("Raw event log", 90), ("Finding ID", 14)]
+SOURCES = [("Row", 6), ("Host", 22), ("Record", 44), ("Which time", 26), ("SHA-256 of the full record", 68), ("Evidence file", 40), ("Why it is only suspected", 60)]
+CELL, UTC = 32_000, datetime.timezone.utc
+WRAPPERS = {"__type__", "__container_type__", "_event_values_hash", "_event_data_stream_identifier", "_parser_chain", "pathspec", "date_time"}
+
+
+# ── records ──────────────────────────────────────────────────────────────────
+
+def server(tool, **args):
+    """One call to the case's server, with the same checks and log as any other."""
+    lab = dict(x.strip().split("=", 1) for x in open("/etc/rir/lab.env") if "=" in x)
+    web = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile="/etc/rir/ca.crt")))
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
+    try:
+        ask = urllib.request.Request(f"https://{lab['RIR_MCP_NAME']}:8443/mcp", json.dumps(body).encode(), {
+            "Authorization": "Bearer " + os.environ["RIR_TOKEN"], "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"})
+        with web.open(ask, timeout=60) as r: said = json.load(r)
+    except KeyError: sys.exit("Run this from inside the agent")
+    except (OSError, ValueError) as e: sys.exit(f"Can't read from the server: {e}. Nothing was written.")
+    if "error" in said: sys.exit(f"The server refused {tool}: {said['error'].get('message')}. Nothing was written.")
+    out = said["result"]
+    try: value = out.get("structuredContent") or json.loads(out["content"][0]["text"])
+    except (KeyError, IndexError, ValueError): sys.exit(f"{tool}: {str(out.get('content'))[:600]}. Nothing was written.")
+    return value["result"] if isinstance(value, dict) and set(value) == {"result"} else value
+
+
+def from_server(ref):
+    got = server("get_record", ref=ref)
+    if got.get("status") != "ok": raise ValueError(f"record {ref}: {got.get('status')}. {got.get('note') or got.get('notes') or ''}")
+    if got.get("shortened"): raise ValueError(f"record {ref} is too long for the server to return whole. Cite a smaller record of the same event")
+    d = got["record"]
+    try: full = json.loads(d["raw"])
+    except (KeyError, ValueError): full = None
+    original = d.get("raw") or json.dumps(d, ensure_ascii=False, sort_keys=True)
+    return {"times": [(d.get("time_desc") or "time", d["@timestamp"])] if d.get("@timestamp") else [], "type": kind(d), "raw": readable(full) if isinstance(full, dict) else original,
+            "host": d.get("host_reported") or d["image"], "file": d["image"], "record": ref, "sha": hashlib.sha256(original.encode()).hexdigest()}
+
+
+def from_plaso(host, number):
+    folder = os.environ.get("RIR_PLASO_DIR"); at = os.getcwd()
+    while not folder and at != "/":
+        if os.path.isdir(os.path.join(at, "output/plaso")): folder = os.path.join(at, "output/plaso")
+        at = os.path.dirname(at)
+    have = {x[:-3].lower(): os.path.join(folder, x) for x in os.listdir(folder) if x.endswith(".db")} if folder and os.path.isdir(folder) else {}
+    if str(host).lower() not in have: raise ValueError(f"no index for {host}. Indexed: {', '.join(sorted(have)) or 'none, run rir-plaso build'}")
+    readonly = lambda p: sqlite3.connect(f"file:{p.replace('?', '%3f').replace('#', '%23')}?mode=ro&immutable=1", uri=True)
+    source = json.loads(readonly(have[str(host).lower()]).execute("select v from about where k = 'source'").fetchone()[0]); db = readonly(source)
+    row = db.execute("select _data from event_data where _identifier = ?", [int(number)]).fetchone()
+    if not row: raise ValueError(f"{host} has no record {number}")
+    original = zlib.decompress(row[0]).decode() if isinstance(row[0], bytes) else row[0]
+    d = json.loads(original); d["event_id"] = d.get("event_identifier")
+    if m := re.search("<Channel>([^<]*)", d.get("xml_string") or ""): d["channel"] = m[1]
+    times = [(what, (datetime.datetime(1970, 1, 1, tzinfo=UTC) + datetime.timedelta(microseconds=t)).isoformat()) for t, what in
+             db.execute("select timestamp, timestamp_desc from event where _event_data_identifier = ? and timestamp > 0 order by timestamp", [f"event_data.{int(number)}"])]
+    d.pop("event_id") if d["event_id"] is None else None
+    return {"times": times, "type": kind(d), "raw": readable(d), "host": str(host), "file": os.path.basename(source), "record": f"{host} record {number}", "sha": hashlib.sha256(original.encode()).hexdigest()}
+
+
+def kind(d):
+    """Security 4688, Hayabusa alert, or the kind of artifact."""
+    if d.get("source") == "hayabusa": return f"Hayabusa alert on {d.get('channel') or ''} {d.get('event_id') or ''}".strip()
+    if d.get("event_id") is not None: return f"{(d.get('channel') or 'Event log').replace('Microsoft-Windows-', '').replace('/Operational', '')} {d['event_id']}"
+    return d.get("log_type") or d.get("data_type") or "record"
+
+
+def readable(d):
+    """The event as the log holds it. For other artifacts, every field Plaso read, without its own wrappers."""
+    return d["xml_string"] if d.get("xml_string") else json.dumps({k: v for k, v in d.items() if k not in WRAPPERS and v not in (None, "", [], {})}, ensure_ascii=False)
+
+
+# ── does the record say it? ──────────────────────────────────────────────────
+
+ENDINGS = "exe|dll|sys|ps1|psm1|bat|cmd|vbs|vbe|js|jse|hta|wsf|lnk|zip|7z|rar|iso|img|dat|dmp|tmp|bin|log|txt|docx?|xlsx?|pptx?|pdf|msi|reg|plaso|evtx|json|xml|csv|sql|bak|pst|ost|eml|msg|aspx?|php|jar|py|sh"
+VALUES = [r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.]\d)", r"\b[0-9a-fA-F]{32,64}\b", r"https?://[^\s'\"`<>)\]]+", r"(?<![\w\\])[A-Za-z]:\\[^\s'\"`<>|,;)]+", r"\\\\[\w.$-]+(?:\\[^\s'\"`<>|,;)]+)+",
+          rf"[\w$%~.+-]+\.(?:{ENDINGS})\b", r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|top|click|icu|info|biz|io|ru|cn|xyz|example|local|co|me|site|online|shop|live|cloud|app|dev)\b", r"`[^`]+`"]
+WORDS = re.compile(r"\b(?:event(?: id)?|code)\s+(\d{2,5})\b", re.I)
+
+
+def decoded(text):
+    """What base64 in the record says, so a decoded command can be cited."""
+    out = []
+    for b in re.findall(r"[A-Za-z0-9+/]{24,}={0,2}", text)[:20]:
+        try: blob = base64.b64decode(b + "=" * (-len(b) % 4))
+        except (ValueError, binascii.Error): continue
+        out += [blob.decode(c, "ignore") for c in ("utf-16-le", "utf-8")]
+    return " ".join(out)
+
+
+def missing(what, r):
+    """Values in the description that its record doesn't contain."""
+    plain = lambda t: re.sub(r"\\+", r"\\", t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')).lower()
+    there = plain(" ".join([r["raw"], decoded(r["raw"]), r["type"], r["host"], r["file"]]))
+    found = [v.strip("`").rstrip(".:") for p in VALUES for v in re.findall(p, what)] + WORDS.findall(what)
+    return [v for v in dict.fromkeys(found) if plain(v) not in there and plain(v).split("\\", 1)[-1] not in there]
+
+
+# ── rows ─────────────────────────────────────────────────────────────────────
+
+def moment(text):
+    t = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return (t if t.tzinfo else t.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def stamp(t): return t.strftime("%Y-%m-%d %H:%M:%S.") + f"{t.microsecond // 1000:03d}"
+
+
+def record_of(x): return from_server(x["ref"]) if x.get("ref") else from_plaso(x["plaso"], x["id"])
+
+
+def when(x, r):
+    times = {what: at for what, at in reversed(r["times"])}
+    if x.get("pick"):
+        if x["pick"] not in times: raise ValueError(f"no time called {x['pick']!r}. It has: {', '.join(times) or 'none'}")
+        return x["pick"], moment(times[x["pick"]])
+    if not times: raise ValueError("its record has no time, so it can't go on a timeline")
+    if len({stamp(moment(a)) for a in times.values()}) > 1: raise ValueError('its record has several times. Add "pick" with one of: ' + "; ".join(f"{k} ({stamp(moment(v))})" for k, v in times.items()))
+    what = r["times"][0][0]
+    return what, moment(times[what])
+
+
+def read(path):
+    given = json.load(open(path, encoding="utf-8")); given = {"rows": given} if isinstance(given, list) else given
+    rows, names, wrong, out, known = given.get("rows") or [], given.get("findings") or {}, [], [], None
+    if not rows: sys.exit("No rows")
+    for n, x in enumerate(rows, 1):
+        try:
+            status, what, finding = str(x.get("status", "")).lower(), " ".join(str(x.get("what", "")).split()), x.get("finding") or ""
+            if extra := set(x) - {"ref", "plaso", "id", "at", "host", "what", "status", "why", "pick", "finding"}: raise ValueError(f"unknown field {', '.join(sorted(extra))}")
+            if status not in ("confirmed", "suspected"): raise ValueError("status is confirmed or suspected")
+            if len(what) < 10: raise ValueError('"what" is missing or too short')
+            if status == "suspected" and len(x.get("why") or "") < 10: raise ValueError('a suspected row needs "why": how you worked it out, or what the record doesn\'t say')
+            if finding.startswith("F-"):
+                if known is None: known = {f["id"]: f for f in listed(server("list_findings"))}
+                if finding not in known: raise ValueError(f"{finding} isn't a finding in this case")
+                names.setdefault(finding, f"{known[finding].get('title', '')} ({known[finding].get('state', 'DRAFT')})")
+            elif finding and (not re.fullmatch(r"P-\d+", finding) or finding not in names): raise ValueError(f"{finding}: use the server's id, or P-1, P-2 and name it in findings")
+            if x.get("ref") or x.get("plaso"):
+                r = record_of(x); label, t = when(x, r)
+                if (no := missing(what, r)) and status == "confirmed":
+                    raise ValueError(f"its record doesn't contain {', '.join(no)}. Cite the record that does, take it out, or mark the row suspected and say why")
+            else:
+                if status == "confirmed": raise ValueError("no record, so it can only be suspected")
+                if not x.get("at") or not x.get("host"): raise ValueError('a row without a record needs "at" and "host"')
+                r, label, t = {"type": "No record", "raw": "No record shows this. " + x["why"], "host": x["host"], "file": "", "record": "", "sha": ""}, "Estimated", moment(x["at"])
+            out.append({"t": t, "label": label, "what": f"[{r['host'].split('.')[0]}] {what}", "status": status.capitalize(), "finding": finding, "why": x.get("why") or "", "r": r, "x": x})
+        except (ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as e: wrong.append(f"Row {n}: {e}")
+    if wrong: sys.exit("Nothing was written. Fix these rows:\n" + "\n".join(wrong))
+    return sorted(out, key=lambda o: o["t"]), names
+
+
+def listed(said):
+    return said if isinstance(said, list) else next((v for v in said.values() if isinstance(v, list) and v and isinstance(v[0], dict) and "id" in v[0]), [])
+
+
+# ── the workbook, written without any extra package ──────────────────────────
+
+def letter(n): return chr(65 + n)
+
+
+def clean(v): return "".join(c if c in "\t\n" or " " <= c <= "\ud7ff" or "\ue000" <= c <= "\ufffd" or c > "\uffff" else "\ufffd" for c in str(v))
+
+
+def page(columns, rows, colour=None):
+    """Every cell is text, so evidence that starts with = is never run as a formula."""
+    cell = lambda x, y, v, s: f'<c r="{letter(x)}{y}" s="{s}" t="inlineStr"><is><t xml:space="preserve">{escape(clean(v))}</t></is></c>'
+    body = [f'<row r="1" ht="30" customHeight="1">{"".join(cell(x, 1, c, 1) for x, (c, _) in enumerate(columns))}</row>']
+    for y, row in enumerate(rows, 2): body.append(f'<row r="{y}">{"".join(cell(x, y, v, colour.get(v, 2) if colour and x == 3 else 2) for x, v in enumerate(row))}</row>')
+    last = f"{letter(len(columns) - 1)}{len(rows) + 1}"
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
+            '<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+            f'<cols>{"".join(f"""<col min="{n}" max="{n}" width="{w}" customWidth="1"/>""" for n, (_, w) in enumerate(columns, 1))}</cols><sheetData>{"".join(body)}</sheetData>'
+            f'<autoFilter ref="A1:{last}"/><pageSetup orientation="landscape" fitToHeight="0"/></worksheet>')
+
+
+STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="10"/><name val="Calibri"/></font>'
+          '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="10"/><name val="Calibri"/></font></fonts><fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+          + "".join(f'<fill><patternFill patternType="solid"><fgColor rgb="{c}"/></patternFill></fill>' for c in ("FF1F3A4A", "FFD9EAD3", "FFFFF2CC")) +
+          '</fills><borders count="2"><border/><border><bottom style="thin"><color rgb="FFD5DDE3"/></bottom></border></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="5"><xf/>'
+          + "".join(f'<xf fontId="{f}" fillId="{b}" borderId="1" quotePrefix="{q}" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>' for f, b, q in ((1, 2, 0), (0, 0, 1), (2, 3, 0), (2, 4, 0)))
+          + '</cellXfs></styleSheet>')
+
+
+def save(path, sheets):
+    main, rel = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    n = range(1, len(sheets) + 1)
+    with zipfile.ZipFile(path + ".part", "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+                   '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+                   + "".join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in n) + "</Types>")
+        z.writestr("_rels/.rels", f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        z.writestr("xl/workbook.xml", f'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="{main}" xmlns:r="{rel}"><sheets>' + "".join(f'<sheet name="{escape(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, (name, _) in enumerate(sheets, 1)) + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(f'<Relationship Id="rId{i}" Type="{rel}/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in n)
+                   + f'<Relationship Id="rId{len(sheets) + 1}" Type="{rel}/styles" Target="styles.xml"/></Relationships>')
+        z.writestr("xl/styles.xml", STYLES)
+        for i, (_, xml) in enumerate(sheets, 1): z.writestr(f"xl/worksheets/sheet{i}.xml", xml)
+    os.replace(path + ".part", path)
+
+
+def load(path):
+    """{sheet name: rows} of a workbook this tool wrote, or Excel saved again."""
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}; out = {}
+    with zipfile.ZipFile(path) as z:
+        if sum(i.file_size for i in z.infolist()) > 400_000_000: sys.exit("The workbook is too large")
+        text = lambda e: "".join(t.text or "" for t in e.iter("{%s}t" % ns["m"]))
+        shared = [text(e) for e in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)] if "xl/sharedStrings.xml" in z.namelist() else []
+        for i, s in enumerate(ET.fromstring(z.read("xl/workbook.xml")).find("m:sheets", ns), 1):
+            rows = []
+            for row in ET.fromstring(z.read(f"xl/worksheets/sheet{i}.xml")).iter("{%s}row" % ns["m"]):
+                cells = {}
+                for c in row.findall("m:c", ns):
+                    v = c.find("m:v", ns)
+                    cells[ord(re.match("[A-Z]", c.get("r"))[0]) - 65] = shared[int(v.text)] if c.get("t") == "s" else text(c) if c.get("t") == "inlineStr" else v.text if v is not None else ""
+                rows.append([cells.get(k, "") for k in range(max(cells, default=-1) + 1)])
+            out[s.get("name")] = rows
+    return out
+
+
+def shown(raw):
+    raw = clean(raw)
+    return raw if len(raw) <= CELL else f"{raw[:CELL]} ...cut here, {len(raw):,} characters in all. The Sources sheet has the record and its SHA-256"
+
+
+def build(path):
+    rows, names = read(path); out = os.path.splitext(path)[0] + ".xlsx"
+    line = [[stamp(o["t"]), o["r"]["type"], o["what"], o["status"], shown(o["r"]["raw"]), o["finding"]] for o in rows]
+    used = [f for f in names if any(o["finding"] == f for o in rows)]
+    save(out, [("Timeline", page(COLUMNS, line, {"Confirmed": 3, "Suspected": 4})),
+               ("Sources", page(SOURCES, [[n, o["r"]["host"], o["r"]["record"], o["label"], o["r"]["sha"], o["r"]["file"], o["why"]] for n, o in enumerate(rows, 2)])),
+               ("Findings", page([("Finding ID", 14), ("Title", 80), ("Where it is kept", 50)], [[f, names[f], "On the server" if f.startswith("F-") else "Only in this workbook, not saved as a finding"] for f in used]))])
+    sure = sum(o["status"] == "Confirmed" for o in rows)
+    print(f"Wrote {out}: {len(rows)} rows, {sure} confirmed, {len(rows) - sure} suspected, {sum(not o['finding'] for o in rows)} without a finding. SHA-256 {hashlib.sha256(open(out, 'rb').read()).hexdigest()}")
+    if loose := [f"  {stamp(o['t'])} {o['what'][:80]}: {', '.join(no)}" for o in rows if o["r"]["sha"] and (no := missing(o["what"], o["r"]))]: print("Suspected rows that name something their record doesn't contain:\n" + "\n".join(loose))
+    print("The tool compared values, not meaning. Read each raw event yourself before you call the row confirmed.")
+
+
+def check(path):
+    """Everything is read from the evidence again. Nothing in the workbook is trusted."""
+    book, bad, sure = load(path), [], 0
+    rows, sources = book["Timeline"][1:], {s[0]: s + [""] * (len(SOURCES) - len(s)) for s in book["Sources"][1:]}
+    for n, row in enumerate(rows, 2):
+        row += [""] * (len(COLUMNS) - len(row)); s, no = sources.get(str(n)), []
+        try:
+            if not s: raise ValueError("it has no line in Sources. Was the sheet sorted or a row added? Build it again")
+            if not s[2]:
+                if row[3] != "Suspected": no.append("confirmed, but it has no record")
+            else:
+                place = re.fullmatch(r"(.+) record (\d+)", s[2]); r = from_plaso(place[1], place[2]) if place else from_server(s[2])
+                if r["sha"] != s[4]: no.append("the record differs from the one it was built from")
+                if row[0] not in {stamp(moment(a)) for _, a in r["times"]}: no.append(f"time {row[0]} isn't in the record: {', '.join(stamp(moment(a)) for _, a in r['times'])}")
+                if row[1] != r["type"]: no.append(f"data type is {r['type']}")
+                if row[4] != shown(r["raw"]): no.append("the raw event was changed")
+                if row[3] == "Confirmed" and (gone := missing(row[2], r)): no.append(f"confirmed, but the record doesn't contain {', '.join(gone)}")
+        except (ValueError, sqlite3.Error) as e: no.append(str(e))
+        sure += row[3] == "Confirmed"
+        if no: bad.append(f"Row {n}, {row[2][:80]}: {'; '.join(no)}")
+    if [r[0] for r in rows] != sorted(r[0] for r in rows): bad.append("The rows aren't in time order")
+    print(f"{len(rows)} rows read again from the evidence, {sure} of them confirmed. " + (f"{len(bad)} problem(s):\n" + "\n".join(bad) if bad else "Times, data types, raw events and named values all match."))
+    print("This compares values, not meaning. For each confirmed row, read the raw event and ask: does it say this, or did I work it out?")
+    sys.exit(bool(bad))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] not in ("build", "check"): sys.exit(__doc__)
+    try: build(sys.argv[2]) if sys.argv[1] == "build" else check(sys.argv[2])
+    except (OSError, json.JSONDecodeError, zipfile.BadZipFile, KeyError) as e: sys.exit(f"{type(e).__name__}: {e}")

@@ -23,7 +23,7 @@ install -d -m 755 /opt/rir /etc/rir /etc/rir/agents /etc/rir/keys /etc/rir/login
 install -d -m 750 -g adm /var/log/rir
 install -m 755 audit-hook.py call-log.py check-ollama.py check-identity.py launch /opt/rir/
 install -m 644 spending.py prices.json INSTRUCTIONS.md ../mcp/persistence.json /opt/rir/
-install -m 755 rir rir-ok rir-survey rir-plaso rir-run rir-brief /usr/local/bin/
+install -m 755 rir rir-ok rir-survey rir-plaso rir-timeline rir-skill rir-run rir-brief /usr/local/bin/
 install -d -m 755 /opt/rir/guides/playbooks; install -m 644 guides/*.* /opt/rir/guides/; install -m 644 guides/playbooks/* /opt/rir/guides/playbooks/
 install -m 755 rir-case rir-enter /usr/local/sbin/
 install -m 644 "$ca" /etc/rir/ca.crt
@@ -34,6 +34,7 @@ printf 'RIR_HOST_IP=%s\nRIR_MCP_NAME=%s\nRIR_HOST_DATA=%s\nRIR_OLLAMA=%s\nRIR_CO
 install -m 644 managed-settings.json /etc/claude-code/managed-settings.json
 install -d -m 755 /etc/claude-code/.claude /etc/claude-code/.claude/agents
 install -m 644 agents/*.md /etc/claude-code/.claude/agents/
+for s in skills/*/; do install -d -m 755 "/etc/claude-code/.claude/$s"; install -m 644 "$s"* "/etc/claude-code/.claude/$s"; done      # skills an administrator added here stay
 install -m 644 INSTRUCTIONS.md /etc/claude-code/CLAUDE.md      # loaded in every session; the agent can't move it
 cat > /etc/claude-code/managed-mcp.json <<JSON
 {"mcpServers": {"rocketir": {"type": "http", "url": "https://$name:8443/mcp", "headers": {"Authorization": "Bearer \${RIR_TOKEN}"}}}}

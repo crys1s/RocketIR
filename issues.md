@@ -449,6 +449,21 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-126 An output the investigator liked couldn't be repeated in another case (medium, added)
+
+- **Seen:** asked for by the investigator. Claude Code's skills were denied in the managed settings, so a good format had to be described again each time.
+- **Fix:** the `Skill` tool is allowed, but `strictPluginOnlyCustomization` limits it to skills in `/etc/claude-code/.claude/skills`, which only root can write. Skills in the agent's workspace or home are ignored. Bundled skills and shell commands inside skills are off. `rir-skill check` refuses case numbers, addresses, hashes, dates, computer names, hidden characters, and front matter other than name and description. `sudo rir-skill add` opens each file once without following links, shows all of it, and asks.
+- **Why a person decides:** an agent writes the draft after reading an attacker's text. A skill is followed in later cases, so a planted instruction could outlive its case.
+- **Remaining limits:** the check can't recognise people's or companies' names, or judge the steps. A restored snapshot loses added skills unless they were copied to `sift/skills`. Codex doesn't load them, but can read the files.
+- **Test:** `test_only_a_clean_approved_skill_is_installed`, `test_our_own_skills_pass_and_agents_cannot_load_their_drafts`. Checked with Claude Code 2.1.352 that a skill in the workspace isn't listed
+
+### RIR-125 No timeline with the raw events behind it (medium, added)
+
+- **Seen:** asked for by the investigator. The report's workbook has a timeline, but it is made on the host at the end, without raw events.
+- **Fix:** `rir-timeline build` on the agent machine. The agent gives a record, a description, confirmed or suspected, and a finding. The tool reads the record from the server with `get_record`, or from the `.plaso` file, and fills in the time, data type and raw event. Addresses, paths, file names, hashes and event numbers in a confirmed description must be in that record, also after decoding base64. Findings must exist. `rir-timeline check` reads every record again and compares it with the workbook. Needs no Excel library.
+- **Remaining limits:** the tool compares values, not meaning. A row can name the right file and still claim too much, so the `timeline-check` skill has the agent read every row. A raw event over 32,000 characters is cut in the sheet, with its full SHA-256 in Sources. A server record over 30,000 characters can't be used.
+- **Test:** `test_timeline_copies_the_raw_event_and_refuses_what_it_does_not_say`
+
 ### RIR-124 case_status and search answers repeated themselves (medium, fixed, not yet tried by a real agent)
 
 - **Seen:** taking in and re-reading text was 73% of the cost of 13 test runs. `case_status` was 38 to 57 KB, mostly counts of every Windows event log. Search answers carried the same host warnings every time, and the same host, source and event ID on every row.

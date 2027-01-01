@@ -7,6 +7,14 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 1 January 2027: Excel timelines during an investigation, and reusable skills
+
+- Ask the agent for a timeline and it makes an Excel file: timestamp, data type, event description, confirmed or suspected, raw event log, finding ID (RIR-125).
+  The new `rir-timeline` copies the time and the raw event from the evidence and refuses a confirmed row that names something its record doesn't contain.
+- Skills keep an output you liked, so it looks the same in later cases (RIR-126). The agent drafts one, and an administrator reads and installs it with `sudo rir-skill add`.
+  `timeline`, `timeline-check` and `make-skill` come with RocketIR.
+- **To update:** run `setup-sift.sh` again on each agent machine and restart the agents. The host needs no change.
+
 ### 1 January 2027: shorter answers
 
 - `case_status` is about a sixth as long and shows what is missing first. Use `host` for everything one host holds (RIR-124).

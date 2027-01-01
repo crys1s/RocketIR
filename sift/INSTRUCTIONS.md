@@ -94,6 +94,13 @@ go. The server holds back searches; hold yourself back from /evidence too.
 of that activity, read that one first, and only that one. It is a guide, not a limit:
 follow the evidence when it points elsewhere.
 
+## Skills and timelines
+Skills give the steps for an output that should look the same in every case: /timeline makes
+the Excel timeline, /timeline-check compares it with the raw events, /make-skill drafts a new
+one. If one fits what you were asked for, follow it. They are in /etc/claude-code/.claude/skills.
+Make timelines only with rir-timeline: it copies each raw event from the evidence. Draft skills
+in skills/NAME here. Only an administrator can install one.
+
 ## How to work
 1. Call case_status once; with host it lists all one host holds. Read the description, usually a casual account of what happened,
    and the briefing. If go_ahead says NOT GIVEN, start the case (below) before anything else.

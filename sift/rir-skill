@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Skills: steps an agent follows to make the same kind of output in every case.
+
+    rir-skill list                   the skills installed on this machine
+    rir-skill check FOLDER           look for mistakes and for case data that doesn't belong in a skill
+    sudo rir-skill add FOLDER        show every file, ask, then install it for every agent on this machine
+    sudo rir-skill remove NAME
+
+Agents draft skills in their workspace, in skills/NAME. Nothing they draft is used until an administrator adds it.
+To keep a skill when this machine goes back to a snapshot, copy its folder to sift/skills in the RocketIR repository."""
+import ipaddress, os, re, stat, sys, tempfile, unicodedata
+
+HOME = os.environ.get("RIR_SKILLS", "/etc/claude-code/.claude/skills")
+NAME, KINDS, MOST = r"[a-z][a-z0-9]*(?:-[a-z0-9]+){0,5}", (".md", ".txt", ".json", ".csv", ".py"), 100_000
+CASE_DATA = {"a case number": r"\bir-\d{4}-\d{4}\b", "a finding, run or question id": r"\b(?:F|R|Q)-[0-9a-f]{8}\b", "an export": r"\bds-[0-9a-f]{10}\b", "a hash or record ref": r"\b[0-9a-fA-F]{32,64}\b",
+             "a date": r"\b20\d\d-\d\d-\d\d\b", "a web address": r"https?://\S+", "a token or key": r"\b(?:ri[rk]_|sk-)[A-Za-z0-9_-]{16,}", "a user's folder": r"\\Users\\(?!Public\b|USER\b)[\w.]+", "a computer's name": r"\b(?=[A-Z0-9-]*\d)[A-Z]{2,}[A-Z0-9]*-\d{1,4}\b"}
+
+
+def read(folder):
+    """{file name: text}. Opened once, without following links: what is shown is what gets installed."""
+    out, total = {}, 0
+    top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        names = sorted(os.listdir(top))
+        if len(names) > 10: raise ValueError("more than 10 files")
+        for n in names:
+            if not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,60}", n) or os.path.splitext(n)[1] not in KINDS: raise ValueError(f"{n!r}: only {', '.join(KINDS)} files, and no folders")
+            fd = os.open(n, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=top)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError(f"{n} isn't an ordinary file")
+                data = f.read(MOST + 1)
+            total += len(data)
+            if total > MOST: raise ValueError(f"over {MOST:,} bytes in all")
+            out[n] = data.decode("utf-8")
+    finally: os.close(top)
+    return out
+
+
+def problems(name, files):
+    """What must be fixed before it can be installed."""
+    bad = [] if re.fullmatch(NAME, name) and len(name) <= 40 else [f"{name!r}: name it with lowercase words and hyphens"]
+    head = re.match(r"---\n(.*?)\n---\n(.+)", files.get("SKILL.md", ""), re.S)
+    if not head: return bad + ["SKILL.md must start with name and description between two lines of ---"]
+    told = dict(l.split(":", 1) if ":" in l else (l, "") for l in head[1].split("\n"))
+    if set(told) != {"name", "description"}: bad.append("only name and description may stand between the --- lines, each on one line")       # others could grant tools or run commands
+    if told.get("name", "").strip() != name: bad.append(f"name must be {name}, like the folder")
+    if not 30 <= len(told.get("description", "").strip()) <= 500: bad.append("description: 30 to 500 characters, saying what it makes and when to use it")
+    for n, text in files.items():
+        for k, line in enumerate(text.split("\n"), 1):
+            if odd := [c for c in line if c != "\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp")]: bad.append(f"{n} line {k}: hidden character U+{ord(odd[0]):04X}")
+            found = [(what, m[0]) for what, p in CASE_DATA.items() for m in re.finditer(p, line)]
+            for ip in re.findall(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", line):
+                try: found += [] if ipaddress.ip_address(ip).is_loopback else [("an address", ip)]
+                except ValueError: pass
+            bad += [f"{n} line {k}: looks like {what}: {v[:60]}" for what, v in found]
+    return bad
+
+
+def installed(): return sorted(d for d in os.listdir(HOME) if os.path.isfile(os.path.join(HOME, d, "SKILL.md"))) if os.path.isdir(HOME) else []
+
+
+def main(do, what=None):
+    if do == "list":
+        for n in installed(): print(f"{n}: {re.search('^description: *(.*)', open(os.path.join(HOME, n, 'SKILL.md')).read(), re.M)[1]}")
+        return
+    if do != "check" and os.geteuid() != 0 and "RIR_SKILLS" not in os.environ: sys.exit("Run with sudo")
+    if do == "remove":
+        if what not in installed(): sys.exit(f"No skill called {what}")
+        if input(f"Remove {what} for every agent on this machine? [y/N] ") != "y": sys.exit("Nothing was removed")
+        for f in os.listdir(os.path.join(HOME, what)): os.remove(os.path.join(HOME, what, f))
+        os.rmdir(os.path.join(HOME, what)); print("Removed. Running agents see it after a restart.")
+        return
+    name = os.path.basename(os.path.abspath(what))
+    try: files = read(what)
+    except (OSError, ValueError) as e: sys.exit(f"Can't use this folder: {e}")
+    if bad := problems(name, files): sys.exit("Fix these first:\n  " + "\n  ".join(bad))
+    if do == "check": print(f"{name}: no problems found. This can't tell whether the steps are good, or catch every name from the case. Read it once more."); return
+    for n, text in files.items(): print(f"\n===== {n}\n{text.rstrip()}")
+    print(f"\nEvery agent on this machine will follow these steps, in this and later cases. An agent wrote them, perhaps after reading an attacker's text.\nCheck: no case data, nothing that skips a check or a question, {'and read the script' if any(n.endswith('.py') for n in files) else 'and nothing you would not ask for yourself'}.")
+    if input(f"{'Replace' if name in installed() else 'Install'} {name}? [y/N] ") != "y": sys.exit("Nothing was installed")
+    os.makedirs(HOME, mode=0o755, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(HOME))) as d:
+        new, old = os.path.join(d, "new"), os.path.join(HOME, name)
+        os.mkdir(new, 0o755)
+        for n, text in files.items():
+            with open(os.path.join(new, n), "w", encoding="utf-8") as f: f.write(text)
+            os.chmod(os.path.join(new, n), 0o644)
+        if os.path.exists(old): os.rename(old, os.path.join(d, "old"))
+        os.rename(new, old)
+    print(f"Installed. Agents started from now on can use it: /{name}\nTo keep it after a snapshot is restored, copy {old} to sift/skills in the RocketIR repository.")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a or a[0] not in ("list", "check", "add", "remove") or len(a) != (1 if a[0] == "list" else 2): sys.exit(__doc__)
+    main(*a)
