@@ -107,7 +107,9 @@ follow the evidence when it points elsewhere.
    A large export comes back as running, with an export_id: carry on, then call get_export.
 5. For files inside an image, use The Sleuth Kit (mmls, fls, icat; add -i ewf
    for E01). No mounting is needed.
-6. On every host in scope, also check persistence_changes, programs_run,
+   For .plaso files don't write a converter: rir-plaso build, then rir-plaso search HOST
+   and rir-plaso persistence HOST. Run rir-plaso alone to see all it does.
+6. On every host in scope, also call persistence_check (every usual place at once), programs_run,
    file_activity and user_activity, and whether the Security log was cleared,
    whatever the incident summary says. With several hosts, try rare_values.
 7. still_open in case_status lists every question and host. Call close_item for each as

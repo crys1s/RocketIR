@@ -449,6 +449,22 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-123 Every agent wrote its own converter for .plaso files (medium, fixed, not yet tried by a real agent)
+
+- **Seen:** in all six plaso runs. Each agent spent its first steps writing and waiting for a converter, each a little different, and then a search script on top.
+- **Fix:** `rir-plaso` on the agent machine. `build` indexes every `.plaso` file once, checks that no record or time was lost, and records the source's SHA-256. `search`, `types`, `get` and `persistence` answer from it. Agents can also read the SQLite file from their own scripts.
+- **Measured:** two real files of 629 and 672 MB took 69 seconds together and about 190 MB of memory. Searches took 0.1 to 2 seconds, and `persistence` 3 to 5. Six files from a made-up case were also read without a problem.
+- **Remaining limits:** each agent builds its own index, so that no agent relies on a file another one could change. Newer plaso storage formats stop with a message instead of being guessed at.
+- **Test:** `Plaso.test_build_search_and_persistence`
+
+### RIR-122 persistence_changes couldn't show a new service or any registry task (high, fixed, not yet tried by a real agent)
+
+- **Seen:** while finding out why agents never used it. It listed the oldest entries first, 25 by default. On the real domain controller that meant 25 of 819 service entries from Windows' own installation, never the attacker's. It also looked for scheduled tasks under a record name that doesn't exist, so it found none in the registry.
+- **Fix:** `persistence_check` replaces it and is loaded from the start. One call checks 14 places on one host: services, Run keys, tasks, startup folders, Winlogon, logon scripts, program hijacks, loaded DLLs, WMI, accounts and remote access. Each says `entries`, `no_entries` or `could_not_check`. Newest entries come first and copies are shown once. `rir-plaso persistence` uses the same list, `mcp/persistence.json`.
+- **Checked:** the same queries on the real index and on the `.plaso` files gave the same entries. The attacker's service is the first one shown on both machines, and the `Run` value is there on both.
+- **Remaining limits:** Windows only. It lists entries and doesn't judge them. If the attack is older than later changes, set `start` and `end`. It names what it doesn't cover, such as COM objects and the WMI repository. A task's command still has to be read from its file.
+- **Test:** `test_persistence_check_covers_every_place`, `test_persistence_entries_from_the_registry`
+
 ### RIR-121 Large exports failed after 60 seconds (high, fixed, not yet tried by a real agent)
 
 - **Seen:** on 31 December 2026, four times in two Opus 5.6 runs. Claude Code gives up on a call after 60 seconds. The server writes about 4,000 records a second, so anything over roughly 240,000 failed, though the limit is 2 million. The agents got "The operation timed out." and read the disk images directly instead.

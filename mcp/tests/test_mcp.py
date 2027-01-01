@@ -197,7 +197,7 @@ class T(unittest.TestCase):
         self.assertEqual(a["total"], 1); self.assertEqual((len(a["rows"][0]["proc_cmd"]), a["rows"][0]["shortened"]), (500, ["proc_cmd"]))
         self.assertEqual(self.call("process_executions", command_contains="*evil*")["total"], 1)
         self.assertEqual(self.call("process_executions", command_contains="cert*cache")["total"], 0)
-        self.assertEqual(self.call("persistence_changes", image="DC01.E01")["rows"][0]["service_name"], "PSEXESVC")
+        self.assertEqual(self.call("persistence_check", image="DC01.E01")["places"]["service_events"]["entries"][0]["name"], "PSEXESVC")
         self.assertEqual(self.call("search_events", path_contains="system32\\cert")["total"], 1)
         self.assertEqual(self.call("hayabusa_alerts", level="high")["rows"][0]["record_id"], 4)
         r = self.call("timeline_around", at="2020-09-13T12:26:44Z", image="DC01.E01", minutes=1); self.assertGreaterEqual(r["total"], 6)
@@ -404,6 +404,32 @@ class T(unittest.TestCase):
         ask = lambda **k: subprocess.run([sys.executable, "-W", "ignore", "-c", code], cwd=ROOT / "mcp", env={**{x: y for x, y in os.environ.items() if x != "RIR_CASE_MEMORY"}, **k}, capture_output=True, text=True, check=True).stdout.split("] ")
         off, on = ask(), ask(RIR_CASE_MEMORY="on"); self.assertEqual(off[0], "["); self.assertIn("False", off[1]); self.assertEqual(on[0].count("'"), 10); self.assertIn("True", on[1]); self.assertTrue(off[1].endswith("True\n") and on[1].endswith("True\n"))
 
+    def test_persistence_check_covers_every_place(self):
+        a = self.call("persistence_check", image="DC01.E01"); p = a["places"]; self.assertEqual(set(p), set(server.persistence.PLACES))
+        self.assertEqual((p["service_events"]["status"], p["service_events"]["total"], p["service_events"]["entries"][0]["runs"]), ("entries", 1, r"%SystemRoot%\PSEXESVC.exe"))
+        self.assertEqual(p["accounts"]["status"], "no_entries"); self.assertEqual(p["run_keys_machine"]["status"], "could_not_check"); self.assertIn("wmi", a["could_not_check"]); self.assertIn("Microsoft-Windows-Sysmon/Operational", p["wmi"]["logs_missing"])
+        self.assertEqual(list(self.call("persistence_check", image="DC01.E01", place="service_events", end="2020-01-01T00:00:00Z")["places"].items())[0][1]["status"], "no_entries")
+        self.assertEqual(self.call("persistence_check", image="DC01.E01", place="winlogon")["status"], "not_collected"); self.assertIn("Unknown image", str(self.call("persistence_check", image="NOPE")))
+
+    def test_persistence_entries_from_the_registry(self):
+        import persistence as P
+        lit, K, T = server.literal, "windows:registry:key_value", "2020-09-19T03:%02d:00+00:00"; HKLM = "HKEY_LOCAL_MACHINE\\"
+        svc = lambda n, name, run, cs=1: {"data_type": "windows:registry:service", "@timestamp": T % n, "service_name": name.lower(), "proc_cmd": run, "key_path": HKLM + f"System\\ControlSet00{cs}\\Services\\{name}", "message": "m"}
+        value = lambda key, text: {"data_type": K, "@timestamp": T % 1, "key_path": key, "message": f"[{key}] {text}"}
+        ifeo, win = HKLM + r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\sethc.exe", HKLM + r"Software\Microsoft\Windows NT\CurrentVersion\Windows"
+        docs = {"new": svc(40, "Bad", "c:\\bad.exe"), "old": svc(2, "Good", "svchost"), "copy": svc(40, "Bad", "c:\\bad.exe", 2), "run": {"data_type": "windows:registry:run", "@timestamp": T % 5, "key_path": HKLM + r"Software\Microsoft\Windows\CurrentVersion\Run", "proc_cmd": "x: y.exe"},
+                "user": {"data_type": "windows:registry:run", "@timestamp": T % 6, "key_path": r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "proc_cmd": "z: z.exe", "source_path": r"\Users\ann\NTUSER.DAT"}, "none": {"data_type": "windows:registry:run", "@timestamp": T % 7, "key_path": HKLM + r"Software\Microsoft\Windows\CurrentVersion\RunOnce"},
+                "hijack": value(ifeo, "Debugger: [REG_SZ] cmd.exe Other: [REG_DWORD_LE] 1"), "plain": value(ifeo.replace("sethc", "ie"), "MitigationOptions: [REG_QWORD] 256"), "shell": {"data_type": "windows:registry:winlogon", "@timestamp": T % 3, "file_path": r"\Windows\System32\config\SOFTWARE", "key_path": HKLM + "Winlogon", "message": "[x] Application: Shell Command: explorer.exe"},
+                "init": {"data_type": "windows:registry:winlogon", "@timestamp": T % 3, "file_path": r"\Windows\System32\config\SOFTWARE", "key_path": HKLM + "Winlogon", "message": "[x] Application: Userinit Command: userinit.exe"}, "blank2": value(win, "AppInit_DLLs: [REG_SZ] (empty) Spooler: [REG_SZ] yes"), "blank": value(win, "AppInit_DLLs: [REG_SZ] LoadAppInit_DLLs: [REG_DWORD_LE] 0"), "task": {"data_type": "task_scheduler:task_cache:entry", "@timestamp": T % 8, "file_path": "Evil", "key_path": HKLM + r"Software\Microsoft\TaskCache", "message": "m"},
+                "start": {"data_type": "fs:stat", "@timestamp": T % 9, "file_path": r"\Users\ann\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\a.lnk"}, "elsewhere": {"data_type": "fs:stat", "@timestamp": T % 9, "file_path": r"\Startup\a.lnk"}}
+        def look(place):
+            p = P.PLACES[place]; hits = sorted(((k, d) for k, d in docs.items() if stub.match(P.query(p, lit), k, d)), key=lambda x: x[1]["@timestamp"], reverse=True); return P.entries(p, hits)
+        rows, _ = look("services"); self.assertEqual([x["name"] for x in rows], ["bad", "good"]); rows, empty = look("run_keys_machine"); self.assertEqual((len(rows), rows[0]["runs"], empty), (1, "x: y.exe", 1))
+        self.assertEqual(look("run_keys_users")[0][0]["from"], r"\Users\ann\NTUSER.DAT"); rows, _ = look("program_hijacks"); self.assertEqual([(x["ref"], x["runs"]) for x in rows], [("hijack", "Debugger: cmd.exe")])
+        self.assertEqual({x["runs"] for x in look("winlogon")[0]}, {"Application: Shell Command: explorer.exe", "Application: Userinit Command: userinit.exe"}); self.assertEqual(P.said("[k] A: [REG_SZ] c:\\my dir\\x.exe -q B: [REG_SZ] y", "A"), "c:\\my dir\\x.exe -q")
+        self.assertEqual(look("loaded_dlls")[0], []); self.assertEqual([x["name"] for x in look("tasks")[0]], ["Evil"]); self.assertEqual([x["ref"] for x in look("startup_folders")[0]], ["start"])
+        self.assertFalse(stub.match(P.source(P.PLACES["remote_access"], lit), "new", docs["new"]))      # services alone don't show the rest of the registry was read
+
     def test_export_is_exact(self):
         e = self.call("export_dataset", why="who logs on", image="DC01.E01", event_ids=[4624])
         p = D / f"exports/{LAB}" / Path(e["path"]).name
@@ -557,7 +583,7 @@ class T(unittest.TestCase):
         self.assertEqual(self.call("start_case", t)["status"], "refused")                                     # nothing to look at yet
         (D / f"state/{case}").mkdir(parents=True, exist_ok=True); m = json.loads((D / f"state/{FLEET}/manifest.json").read_text()); m["case"] = case
         (D / f"state/{case}/manifest.json").write_text(json.dumps(m)); (D / f"custody/{case}/evidence.json").write_text(json.dumps({"x.E01": {"label": "x.E01", "status": "unchanged", "bytes": 5, "sha256": "ab"}}))
-        blocked = {"describe_data": {}, "hayabusa_alerts": {}, "logons": {}, "process_executions": {}, "persistence_changes": {}, "programs_run": {}, "file_activity": {}, "user_activity": {}, "search_events": {},
+        blocked = {"describe_data": {}, "hayabusa_alerts": {}, "logons": {}, "process_executions": {}, "persistence_check": {"image": "PC1.E01"}, "programs_run": {}, "file_activity": {}, "user_activity": {}, "search_events": {},
                    "timeline_around": {"at": "2020-01-01", "image": "PC1.E01"}, "get_record": {"ref": "x"}, "run_query": {"why": "before the go-ahead", "query": {"match_all": {}}}, "rare_values": {"field": "proc_group"}, "export_dataset": {"why": "before the go-ahead"}}
         def tried(): return {n: self.call(n, t, **a) for n, a in blocked.items()}
         for n, r in tried().items(): self.assertEqual(r["status"], "not_ready", n); self.assertIn("start_case", str(r), n)
@@ -832,7 +858,7 @@ class T(unittest.TestCase):
 
     def test_only_a_few_tools_load_at_once(self):
         async def w(c, call): return [t for t in (await c.list_tools()).tools]
-        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning", "recall", "remember_event"})
+        tools = self.go(w); self.assertEqual({t.name for t in tools if (t.meta or {}).get("anthropic/alwaysLoad")}, {"case_status", "run_query", "ask_investigator", "ask_approval", "log_reasoning", "persistence_check", "recall", "remember_event"})
         self.assertFalse([t.name for t in tools if t.name not in server.mcp.instructions]); self.assertLess(len(server.mcp.instructions), 4096)
 
     def test_messages_stay_in_the_case(self):

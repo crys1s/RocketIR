@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Search .plaso files without writing your own converter.
+
+    rir-plaso build                        index every .plaso in /evidence and /source, once. Skips the ones already done
+    rir-plaso hosts                        what is indexed, with counts and the source's SHA-256
+    rir-plaso types HOST                   record types and how many of each
+    rir-plaso search HOST [filters]        matching records in time order
+    rir-plaso get HOST ID                  one record in full, read from the .plaso file itself
+    rir-plaso persistence HOST           every usual place something could start from: entries, no_entries or could_not_check.
+                                           [--place P] [--from TIME] [--to TIME] [--limit 5]
+
+Filters, all combined: --type T (a * at the end matches the start)  --event 4624,4625  --channel Security  --text WORD (repeat for AND)
+  --not WORD  --key PART  --path PART  --from TIME  --to TIME (UTC)
+Output: --fields a,b  --count-by FIELD  --limit 20  --newest  --width 300
+
+Keep the output with the case:  rir-run /usr/local/bin/rir-plaso search HOST ...
+For your own scripts the index is SQLite, in output/plaso/HOST.db, opened read-only:
+  record(id, type, source, inode, sha256, event_id, number, channel, provider, key, name, data)   data is JSON; event log fields are under "win"
+  event(time, what, record)   time is microseconds since 1970, UTC; 0 or less means no time. One record can have several times"""
+import argparse, collections, concurrent.futures, datetime, glob, hashlib, json, os, re, shutil, sqlite3, sys, time, xml.etree.ElementTree as ET, zlib
+
+VERSION = "2"
+DROP = {"__type__", "__container_type__", "_event_values_hash", "_event_data_stream_identifier", "_parser_chain", "data_type", "xml_string", "strings", "pathspec"}
+ROOT = datetime.datetime(1970, 1, 1)
+
+def home():
+    """output/plaso in the workspace, also when called from a folder inside it."""
+    if set_to := os.environ.get("RIR_PLASO_DIR"): return set_to
+    at = os.getcwd()
+    while at != "/":
+        if os.path.isdir(os.path.join(at, "output/plaso")): return os.path.join(at, "output/plaso")
+        at = os.path.dirname(at)
+    return "output/plaso"
+
+
+def clock(us):
+    try: return (ROOT + datetime.timedelta(microseconds=us)).isoformat(sep=" ", timespec="milliseconds") if us and us > 0 else "no time"
+    except OverflowError: return "no time"
+
+
+def micro(text):
+    t = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return round((t.astimezone(datetime.timezone.utc).replace(tzinfo=None) if t.tzinfo else t).replace(tzinfo=None).__sub__(ROOT).total_seconds() * 1e6)
+
+
+def readonly(path): return sqlite3.connect(f"file:{path.replace('?', '%3f').replace('#', '%23')}?mode=ro&immutable=1", uri=True)
+
+
+def event_log(xml):
+    """Channel, provider and the named fields of one event log record. None if the XML is broken."""
+    if "<!DOCTYPE" in xml or "<!ENTITY" in xml: return None
+    try: root = ET.fromstring(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", xml))
+    except ET.ParseError: return None
+    out, system, tag = {}, {}, lambda e: e.tag.split("}")[-1]
+    def put(k, v):
+        if (v := (v or "").strip()): out[k] = v if k not in out else (out[k] if isinstance(out[k], list) else [out[k]]) + [v]
+    for part in root:
+        if tag(part) == "System":
+            for e in part: system[tag(e)] = (e.text or "").strip() or e.attrib.get("Name") or ""
+        elif tag(part) == "EventData":
+            for n, e in enumerate(part): put(e.get("Name") or (f"data_{n}" if tag(e) == "Data" else tag(e)), e.text)
+        else:
+            for e in part.iter():
+                if len(e) == 0: put(tag(e), e.text)
+    return system, out
+
+
+def plain(v):
+    """Plaso's own wrappers, as ordinary values."""
+    if isinstance(v, dict):
+        if v.get("__type__") == "DateTimeValues": return None
+        if v.get("__type__") == "tuple": return [plain(x) for x in v.get("values", [])]
+        return {k: plain(x) for k, x in v.items() if not k.startswith("__")}
+    return [plain(x) for x in v] if isinstance(v, list) else v
+
+
+def build_one(path, out):
+    began, part = time.time(), out + ".part"
+    for old in (part, part + "-journal"):
+        if os.path.exists(old): os.remove(old)
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(4 << 20): h.update(chunk)
+    src = readonly(path)
+    meta = dict(src.execute("select key, value from metadata"))
+    if meta.get("serialization_format") != "json" or meta.get("compression_format") not in ("zlib", "none"):
+        raise ValueError(f"unknown plaso storage format {meta}. Use psort on it instead")
+    db = sqlite3.connect(part)
+    db.executescript("""pragma journal_mode=off; pragma synchronous=off; pragma cache_size=-65536;
+        create table record(id integer primary key, type text, source text, inode int, sha256 text, event_id int, number int, channel text, provider text, key text, name text, data text);
+        create table event(time int, what text, record int); create table about(k text primary key, v text)""")
+    streams = {}
+    for i, spec, sha in src.execute("select _identifier, path_spec, sha256_hash from event_data_stream"):
+        at, inode, p = [], None, json.loads(spec) if spec else None
+        while isinstance(p, dict):
+            if p.get("type_indicator") not in ("OS", "RAW", "EWF", "QCOW", "VMDK", "VHDI", "TSK_PARTITION", "GPT") and p.get("location"): at.append(p["location"] + (":" + p["data_stream"] if p.get("data_stream") else ""))
+            if inode is None: inode = p.get("mft_entry") or p.get("inode")
+            p = p.get("parent")
+        streams[i] = (" in ".join(at), inode, sha)
+    bad = collections.Counter()
+
+    def records():
+        for i, blob in src.execute("select _identifier, _data from event_data"):
+            try: d = json.loads(zlib.decompress(blob) if isinstance(blob, bytes) else blob)
+            except (ValueError, zlib.error):
+                bad["unreadable records"] += 1
+                yield (i, "UNREADABLE", *[None] * 9, "{}")
+                continue
+            sid = d.get("_event_data_stream_identifier")
+            source, inode, sha = streams.get(int(sid.rsplit(".", 1)[1]), (None,) * 3) if sid else (None,) * 3
+            keep = {k: x for k, v in d.items() if k not in DROP and (x := plain(v)) not in (None, "", [], {})}
+            system = {}
+            if d.get("xml_string"):
+                if parsed := event_log(d["xml_string"]): system, keep["win"] = parsed
+                else: bad["event log records with broken XML"] += 1; keep["xml"] = d["xml_string"]; system = {"Channel": (re.search(r"<Channel>([^<]*)", d["xml_string"]) or [None, None])[1]}
+            elif d.get("strings"): keep["strings"] = d["strings"]
+            yield (i, d.get("data_type"), source, inode, sha, d.get("event_identifier"), d.get("record_number"), system.get("Channel"), system.get("Provider") or d.get("source_name"),
+                   d.get("key_path"), (d.get("path_hints") or [None])[0] or d.get("name") or d.get("task_name") or d.get("filename") or d.get("path") or d.get("local_path"), json.dumps(keep, ensure_ascii=False))
+    db.executemany("insert into record values(?,?,?,?,?,?,?,?,?,?,?,?)", records())
+    db.executemany("insert into event values(?,?,?)", ((t, what, int(r.rsplit(".", 1)[1])) for t, what, r in src.execute("select timestamp, timestamp_desc, _event_data_identifier from event")))
+    db.executescript("create index r1 on record(type, key); create index r2 on record(channel, event_id); create index r3 on record(event_id); create index e1 on event(record); create index e2 on event(time)")
+    counts = {}
+    for theirs, mine in (("event_data", "record"), ("event", "event")):
+        want, have = (c.execute(f"select count(*) from {t}").fetchone()[0] for c, t in ((src, theirs), (db, mine)))
+        if want != have: raise ValueError(f"{theirs}: {want} in the file but {have} in the index")
+        counts[mine + "s"] = have
+    lost = db.execute("select count(*) from event where record not in (select id from record)").fetchone()[0]
+    if lost: bad["times without a record"] = lost
+    logs = {c: [n, lo, hi] for c, n, lo, hi in db.execute("select channel, count(distinct id), min(time), max(time) from record join event on record = id where channel is not null and time > 0 group by channel")}
+    st = os.stat(path)
+    about = {"version": VERSION, "source": path, "bytes": st.st_size, "modified": st.st_mtime_ns, "sha256": h.hexdigest(), **counts, "logs": logs, "problems": dict(bad), "seconds": round(time.time() - began)}
+    db.executemany("insert into about values(?,?)", ((k, json.dumps(v)) for k, v in about.items()))
+    db.commit(); db.close(); os.replace(part, out)
+    return about
+
+
+def about(db): return {k: json.loads(v) for k, v in db.execute("select k, v from about")}
+
+
+def indexes(): return {os.path.basename(p)[:-3]: p for p in sorted(glob.glob(os.path.join(home(), "*.db")))}
+
+
+def build(places):
+    os.makedirs(home(), exist_ok=True)
+    found = sorted({os.path.realpath(p) for place in places for p in ([place] if os.path.isfile(place) else glob.glob(os.path.join(place, "**", "*.plaso"), recursive=True))})
+    jobs, taken = {}, {}
+    for p in found:
+        name, st = os.path.basename(p).removesuffix(".plaso"), os.stat(p)
+        if name in taken and os.stat(taken[name]).st_size == st.st_size: print(f"{p}: skipped, same name and size as {taken[name]}"); continue
+        if name in taken: name += "-2"
+        taken[name], out = p, os.path.join(home(), name + ".db")
+        if os.path.exists(out):
+            a = about(readonly(out))
+            if (a["version"], a["bytes"], a["modified"]) == (VERSION, st.st_size, st.st_mtime_ns): print(f"{name}: already indexed"); continue
+        jobs[name] = (p, out)
+    if not found: sys.exit(f"No .plaso file under {', '.join(places)}")
+    need = sum(os.path.getsize(p) for p, _ in jobs.values()) * 1.5
+    disk = shutil.disk_usage(home())
+    if need > disk.free - disk.total * 0.05: sys.exit(f"Needs about {need / 1e9:.1f} GB and only {disk.free / 1e9:.1f} GB is free. Ask your investigator.")
+    failed = False
+    with concurrent.futures.ProcessPoolExecutor(min(2, os.cpu_count() or 1)) as pool:
+        for name, job in {n: pool.submit(build_one, *j) for n, j in jobs.items()}.items():
+            try: a = job.result(); print(f"{name}: {a['records']:,} records, {a['events']:,} times, in {a['seconds']} s. Problems: {a['problems'] or 'none'}\n  source {a['source']}  sha256 {a['sha256']}")
+            except Exception as e: failed = True; print(f"{name}: FAILED, {type(e).__name__}: {e}")
+    sys.exit(failed)
+
+
+def opened(host):
+    have = indexes()
+    hits = [h for h in have if h.lower() == host.lower()] or [h for h in have if host.lower() in h.lower()]
+    if len(hits) != 1: sys.exit(f"No single host matches {host!r}. Indexed: {', '.join(have) or 'none, run rir-plaso build'}")
+    return hits[0], readonly(have[hits[0]])
+
+
+def value(d, row, field):
+    if field in row: return row[field]
+    v = d
+    for k in field.split("."): v = v.get(k) if isinstance(v, dict) else None
+    return v if v is not None else (d.get("win") or {}).get(field)
+
+
+def short(v, width):
+    s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    s = "".join(c if c.isprintable() else " " for c in s)
+    return s if len(s) <= width else f"{s[:width]}... ({len(s)} characters)"
+
+
+COLUMNS = ("id", "type", "source", "inode", "sha256", "event_id", "number", "channel", "provider", "key", "name", "data")
+
+
+def search(a):
+    host, db = opened(a.host)
+    w, p = [], []
+    like = lambda column, text: (w.append(f"{column} like ? escape '!'"), p.append("%" + re.sub(r"([!%_])", r"!\1", text) + "%"))
+    if a.type: w.append("type glob ?"); p.append(a.type)
+    if a.event: ids = [int(x) for x in a.event.split(",")]; w.append(f"event_id in ({','.join('?' * len(ids))})"); p += ids
+    if a.channel: w.append("lower(channel) = lower(?)"); p.append(a.channel)
+    # text is looked for in the JSON, where a backslash is written twice
+    for t in a.text: like("coalesce(key,'') || char(10) || coalesce(source,'') || char(10) || data", t) if "\\" not in t else (w.append("(data like ? escape '!' or key like ? escape '!' or source like ? escape '!')"), p.extend("%" + re.sub(r"([!%_])", r"!\1", x) + "%" for x in (json.dumps(t, ensure_ascii=False)[1:-1], t, t)))
+    for t in a.without: w.append("data not like ? escape '!'"); p.append("%" + re.sub(r"([!%_])", r"!\1", json.dumps(t, ensure_ascii=False)[1:-1]) + "%")
+    if a.key: like("key", a.key)
+    if a.path: w.append("(name like ? escape '!' or source like ? escape '!')"); p += ["%" + re.sub(r"([!%_])", r"!\1", a.path) + "%"] * 2
+    if a.start: w.append("time >= ?"); p.append(micro(a.start))
+    if a.end: w.append("time < ?"); p.append(micro(a.end))
+    sql = f"from record left join event on event.record = record.id {'where ' + ' and '.join(w) if w else ''}"
+    found, times = db.execute(f"select count(distinct record.id), count(*) {sql}", p).fetchone()
+    print(f"{host}: {found:,} records match, with {times:,} times. Source: {about(db)['source']}, SHA-256 {about(db)['sha256'][:16]}...")
+    if not found:
+        kinds = db.execute("select count(*) from record where type glob ?", [a.type or "*"]).fetchone()[0]
+        print(f"The same host has {kinds:,} records {'of type ' + a.type if a.type else 'in all'}." + (" So this type wasn't collected: a 0 here means nothing. See rir-plaso types." if not kinds else " Drop one filter at a time to check the search works."))
+        return
+    rows = db.execute(f"select time, what, {', '.join('record.' + c for c in COLUMNS)} {sql} order by time {'desc' if a.newest else ''}, record.id", p)
+    seen, group, shown = {}, {}, 0
+    for t, what, *r in rows:                       # a record's equal times are one line
+        row = dict(zip(COLUMNS, r)); d = json.loads(row["data"]) if a.count_by or shown < a.limit else None
+        if a.count_by:
+            if row["id"] in seen: continue
+            seen[row["id"]] = 1; g = group.setdefault(short("(none)" if (got := value(d, row, a.count_by)) is None else got, a.width), [0, t, t]); g[0] += 1; g[2 if not a.newest else 1] = t
+            continue
+        if (row["id"], t) in seen: continue
+        seen[row["id"], t] = 1
+        if shown >= a.limit: break
+        shown += 1
+        if a.fields: body = "; ".join(f"{f}={short(v, a.width)}" for f in a.fields.split(",") if (v := value(d, row, f)) is not None)
+        else:
+            win = d.pop("win", None); rest = win if win else {k: v for k, v in d.items() if k not in ("key_path", "event_identifier", "record_number", "computer_name", "source_name", "provider_identifier", "message_identifier", "event_level", "event_version", "offset", "recovered")}
+            body = short("; ".join(f"{k}={v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}" for k, v in rest.items()), a.width)
+        label = f"{row['channel'] or ''} {row['event_id']} #{row['number']}" if row["event_id"] is not None else row["type"].replace("windows:", "") + (f" {row['key']}" if row["key"] else "")
+        print(f"{clock(t)} [{what}] id={row['id']} {label} | {body}")
+    if a.count_by:
+        for k, (n, lo, hi) in sorted(group.items(), key=lambda x: -x[1][0])[:a.limit]: print(f"{n:>8,}  {clock(lo)} to {clock(hi)}  {k}")
+        print(f"{len(group):,} different values" + (f", the {a.limit} most common shown" if len(group) > a.limit else ""))
+    elif times > shown: print(f"Shown {shown}. Narrow it, use --count-by, or raise --limit.")
+
+
+def get(host, i):
+    name, db = opened(host); a = about(db); src = readonly(a["source"])
+    row = src.execute("select _data from event_data where _identifier = ?", [i]).fetchone() or sys.exit(f"{name} has no record {i}")
+    print(json.dumps(json.loads(zlib.decompress(row[0]) if isinstance(row[0], bytes) else row[0]), ensure_ascii=False, indent=1)[:20000])
+    for t, what in db.execute("select time, what from event where record = ? order by time", [i]): print(clock(t), what)
+    print("In:", *db.execute("select source from record where id = ?", [i]).fetchone())
+
+
+def persistence(host, only, limit, start=None, end=None):
+    """The same places as the server's persistence_check, from the same list."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    table = json.load(open(next(p for p in ("/opt/rir/persistence.json", os.path.join(here, "../mcp/persistence.json")) if os.path.exists(p))))
+    if only and only not in table: sys.exit(f"--place is one of: {', '.join(table)}")
+    name, db = opened(host); rx = lambda t: re.compile(".*".join(map(re.escape, t.split("*"))), re.I | re.S)
+    covered = about(db)["logs"]; like = lambda t: re.sub(r"([!%_])", r"!\1", t).replace("*", "%")
+    print(f"{name}: entries are newest first and mostly normal. Judge them yourself. Source: {about(db)['source']}, SHA-256 {about(db)['sha256'][:16]}...")
+    for place, t in ((k, v) for k, v in table.items() if only in (None, k)):
+        read, sources, want, p = t.get("read"), [], [], []
+        if read: sources.append(db.execute("select count(*) from record where " + " and ".join((["key like ? escape '!'"] if "key" in read else []) + ([f"type in ({','.join('?' * len(read['types']))})"] if "types" in read else [])),
+                                          ([read["key"].replace("_", "!_").replace("*", "%")] if "key" in read else []) + read.get("types", [])).fetchone()[0])
+        logs = {c: covered.get(c, (0, 0, 0)) for c in t.get("events", {})}
+        sources += [n for n, _, _ in logs.values()]
+        head = f"\n## {place}: {t['what']}"
+        cover = "; ".join(f"{c} {clock(lo)[:10]} to {clock(hi)[:10]}" if n else f"{c} MISSING" for c, (n, lo, hi) in logs.items())
+        if not sum(sources): print(f"{head}\nCOULD_NOT_CHECK: its source has no records here. {cover}\n{t['note']}"); continue
+        for kind in t.get("types", []):
+            c, v = "type = ?", [kind]
+            if t.get("under"): c += " and key like ? escape '!'"; v.append(like(t["under"]))
+            if t.get("files"): c += " and (" + " or ".join(["name like ? escape '!'"] * len(t["files"])) + ")"; v += map(like, t["files"])
+            want.append(f"select id from record where {c}"); p += v
+        for k in t.get("keys", []) + [k for k, _ in t.get("values", [])]: want.append("select id from record where type = 'windows:registry:key_value' and key like ? escape '!'"); p.append(like(k))
+        for c, ids in t.get("events", {}).items(): want.append(f"select id from record where channel = ? and event_id in ({','.join(map(str, ids))})"); p.append(c)
+        rows, seen, empty = [], set(), 0
+        for when, i, kind, source, event, key, nm, data, number in db.execute(f"select max(time), id, type, source, event_id, key, record.name, data, number from record left join event on record = id where id in ({' union '.join(want)}) group by id order by 1 desc", p):
+            if start and (when or 0) < micro(start) or end and (when or 0) >= micro(end): continue
+            d, key = json.loads(data), key or ""
+            if event is not None: win = d.get("win") or {}; label, runs, where = win.get("ServiceName") or win.get("TaskName") or f"event {event}", win.get("ImagePath") or win.get("ServiceFileName") or "; ".join(f"{k}={v}" for k, v in win.items() if v != "-"), f"event {event}"
+            elif kind == "windows:registry:key_value":
+                vals = {v[0]: v[2] for v in d.get("values") or [] if isinstance(v, list) and len(v) > 2 and v[2] not in (None, "", "[]")}
+                wanted = [v.lower() for k, v in t.get("values", []) if rx(k).fullmatch(key)]; whole = "*" in wanted or any(rx(k).fullmatch(key) for k in t.get("keys", []))
+                label, where, runs = key.rsplit("\\", 1)[-1], key, "; ".join(f"{k}: {v}" for k, v in vals.items() if whole or k.lower() in wanted)
+            elif kind == "windows:registry:run": label, where, runs = key.rsplit("\\", 1)[-1], key, "; ".join(map(str, d.get("entries") or []))
+            else: label, where = nm or key.rsplit("\\", 1)[-1], key; runs = d.get("image_path") or ("" if nm else "; ".join(f"{k}={v}" for k, v in d.items() if k not in ("key_path",)))
+            if not runs and kind in ("windows:registry:key_value", "windows:registry:run"): empty += 1; continue
+            where = re.sub(r"\\ControlSet\d+\\", r"\\ControlSet*\\", where); hive = f" from {source}" if "HKEY_CURRENT_USER" in key else ""
+            same = (label, runs, where, hive, number)                      # also the same log record read from two copies of the log
+            if same in seen: continue
+            seen.add(same); rows.append(f"  {clock(when)[:19]} id={i} {label} | {short(runs, 300)} | {where}{hive}")
+        print(head + f"\n{'ENTRIES' if rows else 'NO_ENTRIES'}: {len(rows)} different, {min(len(rows), limit)} shown" + (f", {empty} empty or unset" if empty else "") + f". Its source has {sum(sources):,} records. {cover}\n{t['note']}")
+        print("\n".join(rows[:limit]), end="\n" if rows else "")
+    print("\nNot covered: COM objects, browser extensions, Office add-ins, Group Policy scripts, the WMI repository, Active Directory accounts, boot and firmware")
+
+
+if __name__ == "__main__":
+    a = argparse.ArgumentParser(usage=__doc__, add_help=False); a.add_argument("do", nargs="?"); a.add_argument("args", nargs="*")
+    for x in ("type", "event", "channel", "key", "path", "fields", "count-by", "place"): a.add_argument("--" + x)
+    a.add_argument("--text", action="append", default=[]); a.add_argument("--not", dest="without", action="append", default=[]); a.add_argument("--from", dest="start"); a.add_argument("--to", dest="end")
+    a.add_argument("--limit", type=int); a.add_argument("--width", type=int, default=300); a.add_argument("--newest", action="store_true"); a.add_argument("-h", "--help", action="store_true")
+    a = a.parse_intermixed_args(); n = len(a.args)
+    if a.help or a.do not in ("build", "hosts", "types", "search", "get", "persistence") or a.do in ("types", "search", "persistence") and n != 1 or a.do == "get" and n != 2: sys.exit(__doc__)
+    try:
+        if a.do == "build": build(a.args or ["/evidence", "/source"])
+        elif a.do == "hosts":
+            for h, p in indexes().items(): print(h, json.dumps({k: v for k, v in about(readonly(p)).items() if k != "logs"}))
+        elif a.do == "types":
+            for t, c in opened(a.args[0])[1].execute("select type, count(*) from record group by 1 order by 2 desc"): print(f"{c:>9,}  {t}")
+        elif a.do == "search": a.host, a.limit = a.args[0], min(a.limit or 20, 500); search(a)
+        elif a.do == "get": get(a.args[0], int(a.args[1]))
+        else: persistence(a.args[0], a.place, a.limit or 5, a.start, a.end)
+    except (ValueError, sqlite3.Error) as e: sys.exit(f"{type(e).__name__}: {e}")
+    except BrokenPipeError: os._exit(0)

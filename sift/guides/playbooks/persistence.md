@@ -9,12 +9,13 @@ ATT&CK: T1543.003, T1053.005, T1547.001, T1546.003
 
 ## Run
 ```text
-persistence_changes {"image": "IMAGE", "limit": 50}
+persistence_check {"image": "IMAGE"}
+persistence_check {"image": "IMAGE", "place": "services", "limit": 50}
 rare_values {"field": "service_group", "max_hosts": 1, "limit": 50}
-search_events {"path_contains": "\\CurrentVersion\\Run", "image": "IMAGE"}
-search_events {"event_ids": [5861, 19, 20, 21], "image": "IMAGE"}
-search_events {"event_ids": [4720, 4732, 4728], "image": "IMAGE"}
 ```
+Working from .plaso files only: `rir-plaso persistence HOST`, which checks the same places.
+No entries means the place was read. could_not_check means it wasn't: say so, don't call it clean.
+Entries are newest first. If the attack may be old, set start and end around it.
 Follow the path it runs with [unknown-program.md](unknown-program.md). Look for the process that made it, a second or two before.
 Check every host for the same name and the same path.
 If the entry loads a stored payload, give its location, size and hash. Don't unpack it.

@@ -7,6 +7,13 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 1 January 2027: one persistence check, and a shared plaso tool
+
+- `persistence_check` replaces `persistence_changes`, which missed new services and registry tasks (RIR-122). It checks 14 places on a host at once and says which couldn't be checked.
+- `rir-plaso` indexes and searches `.plaso` files, so agents don't write their own converters (RIR-123).
+- The comparison prompt now works for any Windows case. Fill in the computers' names.
+- **To update:** rebuild the host, then run `setup-sift.sh` again on each agent machine.
+
 ### 1 January 2027: large exports, and case memory off by default
 
 - Large exports carry on in the background. `export_dataset` returns an `export_id`, and the new `get_export` collects the file (RIR-121).

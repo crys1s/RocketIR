@@ -373,7 +373,7 @@ Evidence text that starts with `=` stays text in Excel. If you save a sheet as C
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
 
-- Five tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval` and `log_reasoning`. Together they are about 8,300 characters. Case memory adds two more, about 4,200 characters, when it is on.
+- Six tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval`, `log_reasoning` and `persistence_check`. Together they are about 9,700 characters. Case memory adds two more, about 4,200 characters, when it is on.
 - 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
 
 Measured with Claude Code 2.1.358, before the last two of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000

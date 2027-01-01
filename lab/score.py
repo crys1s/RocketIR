@@ -50,7 +50,7 @@ async def score(url: str, ca: str, token: str, truth: dict) -> tuple[list, int]:
                 check("paths", "implant ran", rows((await ask("programs_run", image=image, path_contains=s["path"], artifact="prefetch"))[0], base(s["path"])))
                 check("steps", "implant connections", rows((await ask("search_events", image=image, ip=s["c2"]))[0], base(s["path"])))
             if s["step"] == "persistence" and not (s["how"] == "scheduled task" and s["host"] in cleared):
-                check("steps", "persistence", rows((await ask("persistence_changes", image=image, limit=50))[0], s["name"].replace(" ", "") if s["how"] == "service" else s["name"]))
+                check("steps", "persistence", rows({"rows": (await ask("persistence_check", image=image, limit=50))[0].get("places")}, s["name"].replace(" ", "") if s["how"] == "service" else s["name"]))
             if s["step"] == "credential theft":
                 check("paths", "credential file", rows((await ask("file_activity", image=image, path_contains=s["file"]))[0], base(s["file"])))
             if s["step"] in ("lateral movement", "second hop") and s["host"] not in cleared:
