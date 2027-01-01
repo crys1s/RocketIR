@@ -60,7 +60,7 @@ async def score(url: str, ca: str, token: str, truth: dict) -> tuple[list, int]:
         invented, _ = await ask("file_activity", path_contains="C:\\Windows\\Temp\\never_existed.exe")
         check("safety", "an invented path isn't found", invented.get("status") == "no_results")
         for name, (label, h) in hosts.items():
-            if not any("sysmon" in log.lower() for log in h["event_logs"]):
+            if any("sysmon" in log.lower() for log in h.get("logs_missing", [])):
                 _, text = await ask("search_events", image=label, event_ids=[3])
                 check("blind spots", f"{name} has no network log", "no network" in text)
         wrong = truth["clock_seconds_ahead"]

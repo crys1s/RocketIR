@@ -449,6 +449,14 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-124 case_status and search answers repeated themselves (medium, fixed, not yet tried by a real agent)
+
+- **Seen:** taking in and re-reading text was 73% of the cost of 13 test runs. `case_status` was 38 to 57 KB, mostly counts of every Windows event log. Search answers carried the same host warnings every time, and the same host, source and event ID on every row.
+- **Fix:** `case_status` gives each host's state, main logs, missing logs, and artifacts with no records. With `host` it gives everything about one. Above 12 hosts the log dates are left out too. `run_query` gives a value once if five or more rows all have it, leaves out fields Windows wrote as a dash, and shortens plaso's text when the event's own fields are shown. Standing warnings come in full the first time and every 15 answers, with one line in between.
+- **Measured:** on a real case `case_status` went from 38 KB to about 6. Replaying 187 real answers, `run_query` text was 14% shorter. The effect on a whole run hasn't been measured.
+- **Not done:** a lower limit on script output. An agent that needs the cut part has to ask again, and that costs about as much as it saves. The rules now ask for counts and at most about 20 rows.
+- **Test:** `test_case_status_stays_short`, `test_answers_say_things_once`, `test_status_shows_gaps`
+
 ### RIR-123 Every agent wrote its own converter for .plaso files (medium, fixed, not yet tried by a real agent)
 
 - **Seen:** in all six plaso runs. Each agent spent its first steps writing and waiting for a converter, each a little different, and then a search script on top.

@@ -119,6 +119,32 @@ LOG_EVERY = 15                       # searches without a reasoning entry before
 searches_since: dict[tuple, int] = {}
 
 
+SAY_AGAIN = 15                       # answers before a standing note is given in full again
+told: dict[tuple, dict] = {}
+
+
+def once(notes: list[str]) -> list[str]:
+    """Warnings that hold for a host whatever is asked, in full the first time and every 15 answers, and as one line in between."""
+    try:
+        m = manifest()
+    except NotReady:
+        return notes
+    standing = {f"{k}: {w}" for k, h in {**m["hosts"], **m["logs"]}.items() for w in h.get("warnings", [])}
+    seen = told.setdefault(caller(), {})
+    at = seen["answers"] = seen.get("answers", 0) + 1
+    out, left, clocks = [], 0, ""
+    for n in notes:
+        if n not in standing and not policy.CLOCK_NOTE.search(n):
+            out.append(n)
+        elif n in seen and at - seen[n] < SAY_AGAIN:
+            left += 1
+            clocks = clocks or (" One is about clocks: don't trust the order of events between those hosts." if policy.CLOCK_NOTE.search(n) else "")
+        else:
+            seen[n] = at
+            out.append(n)
+    return out + ([f"{left} warning(s) you were given before still apply. case_status repeats them.{clocks}"] if left else [])
+
+
 def tool(hints, description=None):
     """Register a tool. A refusal comes back as an answer, and unread messages are announced on every answer."""
     def wrap(fn):
@@ -141,6 +167,10 @@ def tool(hints, description=None):
                 q = board.fault(fn.__name__, e, policy.current_call.get())
                 return say("search_failed", f"{fn.__name__} failed. Exact error: {e}. Nothing can be concluded from this. STOP: report this error word for word to your investigator ({q['id']}). "
                                             "Searching is paused until they say it is fixed. Don't retry, repair or work around it.")
+            if search and isinstance(result, Answer):
+                result.notes = once(result.notes)
+            elif search and isinstance(result, dict) and isinstance(result.get("notes"), list):
+                result["notes"] = once(result["notes"])
             if search:
                 n = searches_since[caller()] = searches_since.get(caller(), 0) + 1
                 extra = [f"{n} searches since you last wrote anything down. {TO_SAVE} If nothing is new, carry on."] if n >= LOG_EVERY else []
@@ -231,6 +261,8 @@ def tidy(hit: dict, fields: list[str]) -> dict:
         if v in (None, "", {}, []):
             continue
         if isinstance(v, dict):
+            if k == "win":                                                     # a dash is how Windows writes an empty field
+                v = {a: b for a, b in v.items() if b != "-"} or v
             if k == "attrs":                                                   # leave out what the row already says
                 said = {str(x) for x in row.values()} | {json.dumps([row.get("file_path")], ensure_ascii=False)}
                 if not (v := {a: b for a, b in v.items() if str(b) not in said}):
@@ -281,9 +313,39 @@ def evidence_rows(case: str) -> list[dict]:
     return records.evidence_list(m, policy.other_logs(case), policy.custody(case, "evidence.json"))
 
 
+KEY_LOGS = ["Security", "System", "Microsoft-Windows-Sysmon/Operational", "Windows PowerShell", "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-TaskScheduler/Operational",
+            "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational", "Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational",
+            "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-WMI-Activity/Operational"]
+MANY_HOSTS = 12
+
+
+def host_in_full(h: dict) -> dict:
+    p = h.get("plaso", {})
+    return {"status": h["status"], "evidence": h.get("evidence", "not checked: loaded by an older version"), "searchable": h["status"] in policy.USABLE,
+            "computer_names": list(h.get("reported_names", {}))[:10],
+            "records_by_type": {k: v for k, v in p.get("families", {}).items() if v}, "event_logs": p.get("channels", {}),
+            "artifacts": artifacts.coverage(p["data_types"]) if "data_types" in p else "unknown: loaded by an older version",
+            "clock": {k: v for k, v in h.get("clock", {}).items() if v},
+            "hayabusa": h.get("hayabusa", {}).get("levels") or h.get("hayabusa", {}).get("status", "not_provided"),
+            "problems": h.get("problems", []), "warnings": h.get("warnings", [])}
+
+
+def host_in_short(h: dict, many: bool) -> dict:
+    """What an agent needs to plan, above all what is missing. The rest is in case_status with host."""
+    full, p = host_in_full(h), h.get("plaso", {})
+    logs, clock = {k.lower(): v for k, v in p.get("channels", {}).items()}, h.get("clock", {})
+    short = {"status": full["status"], "searchable": full["searchable"], "computer_names": full["computer_names"][:3], "records": sum(full["records_by_type"].values()),
+             "logs": {k.removeprefix("Microsoft-Windows-"): f"{c['events']:,}, {str(c.get('first', '?'))[:10]} to {str(c.get('last', '?'))[:10]}" for k in KEY_LOGS if (c := logs.get(k.lower()))} if not many else None,
+             "logs_missing": [k.removeprefix("Microsoft-Windows-") for k in KEY_LOGS if k.lower() not in logs], "other_event_logs": len(logs.keys() - {k.lower() for k in KEY_LOGS}),
+             "artifacts_with_no_records": [n for t in full["artifacts"].values() for n, c in t.items() if not c] if isinstance(full["artifacts"], dict) else full["artifacts"],
+             "clock": f"{clock.get('time_changes_total', 0)} changes, went back {clock.get('went_back_total', 0)} times" if clock.get("time_changes_total") or clock.get("went_back_total") else None,
+             "hayabusa": full["hayabusa"], "problems": full["problems"], "warnings": full["warnings"]}
+    return {k: v for k, v in short.items() if v not in (None, [], {})}
+
+
 @tool(READ)
-def case_status() -> dict:
-    """Which hosts are ready to search, what each one holds, and what is missing. Call this first."""
+def case_status(host: Annotated[str | None, Field(description="One host in full: every event log with its dates, every artifact count, clock changes")] = None) -> dict:
+    """The case, which hosts are ready to search, and what is missing on each. Call this first. Name a host to see everything it holds."""
     case, me = caller()
     go = records.approved_text(case, "go_ahead")
     team = {"case": case, "paused": board.paused(case, me) or "no", "description": about(case), "you": me, "teammates": policy.teammates(),
@@ -297,24 +359,21 @@ def case_status() -> dict:
         return {**team, "status": e.status, "note": e.note}
     if go and (new := records.new_since(go, evidence_rows(case))):
         team["evidence_changed_since_go_ahead"] = {"what": new, "do": "Tell your investigator, and call start_case again to show them the new list. You can keep working on the rest."}
-    hosts = {}
-    for label, h in m["hosts"].items():
-        p = h.get("plaso", {})
-        hosts[label] = {
-            "status": h["status"], "evidence": h.get("evidence", "not checked: loaded by an older version"), "searchable": h["status"] in policy.USABLE,
-            "computer_names": list(h.get("reported_names", {}))[:10],
-            "records_by_type": {k: v for k, v in p.get("families", {}).items() if v}, "event_logs": p.get("channels", {}),
-            "artifacts": artifacts.coverage(p["data_types"]) if "data_types" in p else "unknown: loaded by an older version",
-            "clock": {k: v for k, v in h.get("clock", {}).items() if v},
-            "hayabusa": h.get("hayabusa", {}).get("levels") or h.get("hayabusa", {}).get("status", "not_provided"),
-            "problems": h.get("problems", []), "warnings": h.get("warnings", [])}
+    if host:
+        if host not in m["hosts"]:
+            raise Refused(f"No host {host!r}. Known: {', '.join(m['hosts'])}")
+        return {"case": case, "host": host, **host_in_full(m["hosts"][host]), "reminder": "A count of 0 means none were seen. It does not prove none existed."}
+    hosts = {label: host_in_short(h, len(m["hosts"]) > MANY_HOSTS) for label, h in m["hosts"].items()}
+    checked = {}
+    for name, result in policy.integrity(case).items():
+        checked.setdefault(result, []).append(name)
     others = policy.other_logs(case)
     return {**team, "still_open": records.still_open(to_close(case)), "hosts": hosts, "clocks_between_hosts": m.get("clocks", {}),
-            "evidence_integrity": policy.integrity(case), "other_logs": {k: {a: b for a, b in v.items() if a != "fields" or not v.get("cloud")} for k, v in others.items() if v["status"] not in ("not_loaded", "part_of")},
+            "evidence_integrity": {k: v if len(v) <= 10 else [*v[:10], f"and {len(v) - 10} more"] for k, v in checked.items()}, "other_logs": {k: {a: b for a, b in v.items() if a not in ("image_id", "evidence") and b not in ([], {}, None) and (a != "fields" or not v.get("cloud"))} for k, v in others.items() if v["status"] not in ("not_loaded", "part_of")},
             "files_nobody_has_read": {r["name"]: {"files": r["files"], "bytes": r["bytes"]} for r in groups} if (groups := records.unread(others)) else {k: {"bytes": v["bytes"]} for k, v in others.items() if v["status"] == "not_loaded"},
-            **({"memory": f"{sum(not e['gone'] for e in casememory.entries(case).values())} entries. Call recall before searching."} if CASE_MEMORY else {}), "recent_reasoning": [{k: v for k, v in x.items()} for x in board.lines(case, "reasoning")[-8:]], "all_reasoning": "/exports/forensic_reasoning.md",
+            **({"memory": f"{sum(not e['gone'] for e in casememory.entries(case).values())} entries. Call recall before searching."} if CASE_MEMORY else {}), "recent_reasoning": [{k: v if not isinstance(v, str) or len(v) <= 250 else v[:250] + "..." for k, v in x.items()} for x in board.lines(case, "reasoning")[-5:]], "all_reasoning": "/exports/forensic_reasoning.md",
             "your_unanswered_questions": [{k: q[k] for k in ("id", "question")} for q in board.questions(case) if q["agent"] == me and not q["answer"]],
-            "reminder": "A count of 0 means none were seen. It does not prove none existed."}
+            "more": "case_status with host lists everything one host holds.", "reminder": "No records means none were seen. It does not prove none existed."}
 
 
 @tool(READ)
@@ -670,12 +729,25 @@ def run_query(why: Annotated[str, Field(min_length=5, max_length=500, descriptio
         notes.insert(0, f"Showing {len(rows)} of {total}. Add aggs, narrow it, or pass the same query to export_dataset.")
     if not total:
         notes.insert(0, "The query ran and matched nothing. Before relying on that, check the field's real values with describe_data.")
-    out = {"status": "ok" if total else "no_results", "total": total, "rows": rows, "notes": notes[:20]}
+    rows, same = shorter(rows)
+    out = {"status": "ok" if total else "no_results", "total": total, **({"same_in_every_row": same} if same else {}), "rows": rows, "notes": notes[:20]}
     if counts:
         out["aggs"] = r.get("aggregations", {})
         if len(json.dumps(out["aggs"], default=str)) > MAX_ANSWER:
             return {"status": "bad_query", "total": total, "note": "The counts are too long to read. Use fewer or smaller buckets, or export_dataset."}
     return out
+
+
+def shorter(rows: list[dict]) -> tuple[list[dict], dict]:
+    """Say a value once if every row has it, and keep plaso's text short where the event's own fields are shown."""
+    for r in rows:
+        if r.get("win") and "win" not in r.get("shortened", []) and len(r.get("message", "")) > 200:
+            r["message"] = r["message"][:200]
+            r["shortened"] = list(dict.fromkeys([*r.get("shortened", []), "message"]))
+    if len(rows) < 5:
+        return rows, {}
+    same = {k: v for k, v in rows[0].items() if k not in ("ref", "shortened") and all(k in r and r[k] == v for r in rows)}
+    return [{k: v for k, v in r.items() if k not in same} for r in rows], same
 
 
 GROUPS = Literal["proc_group", "cmd_group", "file_group", "service_group", "proc_name", "user", "src_ip", "provider"]

@@ -95,7 +95,7 @@ of that activity, read that one first, and only that one. It is a guide, not a l
 follow the evidence when it points elsewhere.
 
 ## How to work
-1. Call case_status. Read the description, usually a casual account of what happened,
+1. Call case_status once; with host it lists all one host holds. Read the description, usually a casual account of what happened,
    and the briefing. If go_ahead says NOT GIVEN, start the case (below) before anything else.
 2. Call list_findings, list_leads and read_messages. forensic_reasoning.md has the full history.
 3. Turn the question into your own run_query. Filter on exact fields, add aggs to
@@ -129,6 +129,8 @@ follow the evidence when it points elsewhere.
 - If you catch yourself explaining away evidence that doesn't fit, stop and ask.
 
 ## Scripts
+- Print what answers the question: counts first, then at most about 20 short rows. Everything
+  printed is read again with every later reply. Write the rest to a file in output.
 - Print rows read and rows matched. If 0 matched, print the field names present
   and check them against describe_data before saying nothing was found.
 - Print the image and refs behind every number.

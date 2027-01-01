@@ -7,6 +7,12 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 1 January 2027: shorter answers
+
+- `case_status` is about a sixth as long and shows what is missing first. Use `host` for everything one host holds (RIR-124).
+- Search answers say repeated values and standing warnings once.
+- **To update:** rebuild the host, then run `setup-sift.sh` again on each agent machine.
+
 ### 1 January 2027: one persistence check, and a shared plaso tool
 
 - `persistence_check` replaces `persistence_changes`, which missed new services and registry tasks (RIR-122). It checks 14 places on a host at once and says which couldn't be checked.

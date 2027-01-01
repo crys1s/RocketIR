@@ -65,6 +65,7 @@ A short version of [issues.md](issues.md), with the same numbers.
 | RIR-097 | The server kept opening new connections to the database under load | It reuses them |
 | RIR-113 | The agent couldn't work on copies of evidence, and you couldn't see its files | It has its own work folders, linked in your home folder for you to read, and can share one read-only evidence source |
 | RIR-115 | The agent stopped if your terminal closed or the connection dropped | It keeps running. Type `rir` to come back to it |
+| RIR-124 | The first answer and the search answers were longer than they needed to be | The first answer is about a sixth as long, and searches no longer repeat themselves. Not yet tried by a real agent |
 | RIR-123 | Every agent wrote its own converter for .plaso files | They share one tested tool, `rir-plaso`. Not yet tried by a real agent |
 | RIR-122 | The ready-made persistence search showed only the oldest services and no registry tasks | One new check covers 14 places and shows the newest first. Not yet tried by a real agent |
 | RIR-121 | Copying a large set of records to a file failed after 60 seconds | It carries on in the background, and the agent collects it when it is ready. Not yet tried by a real agent |

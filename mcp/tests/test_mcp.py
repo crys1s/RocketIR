@@ -172,6 +172,26 @@ class T(unittest.TestCase):
         h = self.call("case_status")["hosts"]
         self.assertEqual({k: v["searchable"] for k, v in h.items()}, {"DC01.E01": True, "WEB02.E01": True, "BAD.E01": False})
         self.assertIn("time order", h["BAD.E01"]["problems"][0])
+        self.assertIn("System", h["DC01.E01"]["logs"]); self.assertIn("Security", h["WEB02.E01"]["logs_missing"]); self.assertNotIn("event_logs", h["DC01.E01"])
+        full = self.call("case_status", host="DC01.E01"); self.assertIn("Security", full["event_logs"]); self.assertIn("artifacts", full); self.assertIn("Known: ", self.call("case_status", host="NOPE")["note"])
+
+    def test_case_status_stays_short(self):
+        channel = lambda n: {"events": n, "first": "2020-09-17T00:00:00+00:00", "last": "2020-09-19T00:00:00+00:00"}
+        h = {"status": "ready", "reported_names": {"dc": 1}, "clock": {"went_back": [{"log": "x" * 80}] * 20, "went_back_total": 20, "time_changes_total": 0}, "plaso": {"families": {"event_logs": 9}, "data_types": {"fs:stat": 3}, "channels": {"Security": channel(5), **{f"Microsoft-Windows-Thing-{n}/Operational": channel(n) for n in range(150)}}}}
+        s = server.host_in_short(h, False); self.assertLess(len(json.dumps(s)), 1500); self.assertIn("System", s["logs_missing"]); self.assertEqual((s["other_event_logs"], s["logs"]["Security"]), (150, "5, 2020-09-17 to 2020-09-19")); self.assertIn("20 times", s["clock"])
+        self.assertLess(len(json.dumps(server.host_in_short(h, True))), 1000); self.assertGreater(len(json.dumps(server.host_in_full(h))), 15000)
+
+    def test_answers_say_things_once(self):
+        t = token(LAB, "once"); q = lambda **k: self.call("run_query", t, why="how long is this", query={"term": {"event_id": 4624}}, image="DC01.E01", **k); server.told.clear(); warn = "DC01.E01: one thing to know"
+        from unittest import mock
+        real = server.policy.manifest
+        def warned(): m = real(); m["hosts"]["DC01.E01"]["warnings"] = [warn.split(": ")[1]]; return m
+        with mock.patch.object(server.policy, "manifest", warned), mock.patch.object(server, "manifest", warned):
+            a, b = q(limit=10), q(limit=2); self.assertIn(warn, a["notes"]); self.assertNotIn(warn, b["notes"]); self.assertIn("1 warning(s) you were given before still apply", str(b["notes"])); self.assertIn("Showing 2 of", b["notes"][0])
+            for _ in range(server.SAY_AGAIN - 2): q(limit=1)
+            self.assertIn(warn, q(limit=1)["notes"])
+        self.assertEqual(a["same_in_every_row"]["event_id"], 4624); self.assertNotIn("event_id", a["rows"][0]); self.assertEqual(len({r["ref"] for r in a["rows"]}), 10); self.assertNotIn("same_in_every_row", b); self.assertEqual(b["rows"][0]["event_id"], 4624)
+        rows, same = server.shorter([{"ref": str(n), "image": "a", "user": "x" if n else "y", "win": "{}", "message": "m" * 400} for n in range(6)]); self.assertEqual(same, {"image": "a", "win": "{}", "message": "m" * 200, }); self.assertEqual((rows[0]["user"], rows[0]["shortened"]), ("y", ["message"])); run("shut-off", LAB, "once")
 
     def test_logons(self):
         a = self.call("logons", image="DC01.E01", logon_type=10)
@@ -252,7 +272,7 @@ class T(unittest.TestCase):
         self.assertEqual(C("programs_run", artifact="prefetch")["status"], "not_collected")                          # not "nothing ran"
         self.assertEqual(C("file_activity", name="odd.exe")["rows"][0]["file_path"], "\\ProgramData\\odd.exe")
         self.assertEqual(C("file_activity", path_contains="\\programdata\\", image="PC1.E01")["status"], "not_collected")
-        h = C("case_status")["hosts"]["PC3.E01"]["artifacts"]; self.assertEqual((h["programs_run"]["shimcache"], h["programs_run"]["prefetch"], h["file_activity"]["mft"]), (1, 0, 1))
+        self.assertIn("prefetch", C("case_status")["hosts"]["PC3.E01"]["artifacts_with_no_records"]); self.assertNotIn("shimcache", C("case_status")["hosts"]["PC3.E01"]["artifacts_with_no_records"]); h = C("case_status", host="PC3.E01")["artifacts"]; self.assertEqual((h["programs_run"]["shimcache"], h["programs_run"]["prefetch"], h["file_activity"]["mft"]), (1, 0, 1))
         self.assertEqual(self.call("user_activity")["status"], "not_collected")
 
     def test_rare_values(self):
@@ -282,7 +302,7 @@ class T(unittest.TestCase):
         # One question now covers the firewall and the domain controller.
         a = self.call("run_query", why="everything from that address", query={"term": {"src_ip": "203.0.113.9"}}); self.assertEqual({x["image"] for x in a["rows"]}, {"logs/fw01.log", "DC01.E01"})
         fw = self.call("run_query", why="by its own field", query={"term": {"log.dstport": "3389"}}, fields=["log.sent", "action"], image="logs/fw01.log")
-        self.assertEqual((fw["total"], fw["rows"][0]["log.sent"], fw["rows"][0]["action"]), (10, "4000", "allow"))
+        self.assertEqual((fw["total"], fw["rows"][0]["log.sent"], fw["same_in_every_row"]["action"]), (10, "4000", "allow"))
         self.assertEqual(self.call("logons", image="logs/fw01.log")["status"], "not_collected"); self.assertFalse(any("fw01" in n for n in self.call("logons")["notes"]))
         conf = T("logs/fw01.conf", kind="text", log_type="firewall config", time=None, fields={}, pattern=None); self.assertEqual(self.call("load_log", format_id=conf["format_id"], why="Small file, so all of it is loaded")["records"], 2)
         line = self.call("search_events", text="permit any", image="logs/fw01.conf")["rows"][0]; self.assertEqual(line["line_no"], 2)
@@ -370,7 +390,7 @@ class T(unittest.TestCase):
         m["clocks"] = {"measured": [{"host": "PC1.E01", "compared_with": "PC2.E01", "from": "2020-09-13", "to": "2020-09-13", "ahead_seconds": 312, "matches": 4}], "unknown": ["PC3.E01"]}
         p.write_text(json.dumps(m)); tok = token(FLEET, "ana")
         try:
-            q = lambda **k: self.call("run_query", tok, why="clock note", query={"match_all": {}}, **k)["notes"]
+            q = lambda **k: server.told.clear() or self.call("run_query", tok, why="clock note", query={"match_all": {}}, **k)["notes"]
             self.assertTrue(any("312 s ahead" in n for n in q())); self.assertFalse(any("312 s ahead" in n for n in q(image="PC1.E01")))
         finally: p.write_text(was)
 
@@ -562,7 +582,7 @@ class T(unittest.TestCase):
         for q in ({"term": {"dst_ip": "8.8.8.8"}}, {"term": {"event_id": 3}}, {"terms": {"event_id": [3]}}):
             self.assertIn("No network connection log", str(self.call("run_query", t, why="connections out", query=q)["notes"]), q)
         self.assertNotIn("No network", str(self.call("run_query", t, why="a different event", query={"term": {"event_id": 300}})["notes"]))
-        self.assertIn("Clocks not compared", str(self.call("search_events", t, event_ids=[4624])["notes"])); run("shut-off", FLEET, "sia")
+        self.assertIn("One is about clocks", str(self.call("search_events", t, event_ids=[4624])["notes"])); server.told.clear(); self.assertIn("Clocks not compared", str(self.call("search_events", t, event_ids=[4624])["notes"])); run("shut-off", FLEET, "sia")
 
     def test_same_moment_shown_once(self):
         row = lambda ref, desc, at="t1": {"ref": ref, "image": "A", "data_type": "fs:stat:ntfs", "@timestamp": at, "file_path": "\\x", "time_desc": desc}

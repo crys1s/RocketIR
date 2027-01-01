@@ -244,6 +244,9 @@ def searchable(m: dict, image: str | None) -> dict:
     return {k: h for k, h in everything.items() if (image == k if image else not is_baseline(k)) and h["status"] in USABLE}
 
 
+CLOCK_NOTE = re.compile(r"^Clocks not compared for |'s clock ran \S+ s ahead of ")
+
+
 def clock_notes(m: dict, labels) -> list[str]:
     unsure = [h for h in m.get("clocks", {}).get("unknown", []) if h in set(labels)]
     return ([f"Clocks not compared for {', '.join(unsure)}: too few shared logons. Don't rely on the order of events between them and other hosts."] if unsure else []) + [f"{c['host']}'s clock ran {c['ahead_seconds']} s ahead of {c['compared_with']} ({c['from']} to {c['to']}). Times here are as recorded."
@@ -292,7 +295,7 @@ def require(image: str | None, needs: str | None = None, channels: tuple[str, ..
         raise NotReady("not_collected", f"No {what} for {', '.join(sorted(missing))}. That is not evidence of no activity.")
     notes += [f"{k}: no {what}, so nothing here covers it" for k in sorted(missing)]
     for k, h in usable.items():
-        notes += [f"{k}: {w}" for w in h.get("warnings", [])]
+        notes += [f"{k}: {w}" for w in h.get("warnings", []) if "with pinfo" not in w]      # about the loading, not the search: case_status has them
     for k, h in usable.items():
         if p := h.get("partial"):
             notes.insert(0, f"{k}: only {p['loaded']:,} of {p['of']:,} records are loaded, by a filter. A 0 here doesn't mean it isn't in the file.")
