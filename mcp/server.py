@@ -1460,6 +1460,14 @@ def how_much(case: str, s: dict) -> dict:
     return {**s, "matched": total, "cut_off": part, "limits": limits}
 
 
+def came_back(case: str, audit_id: str) -> str:
+    """What a search returned from the evidence, without the server's own notes, which can repeat the question."""
+    check_searches(case, [audit_id])
+    body = policy.answer(case, audit_id)
+    said = body.get("structuredContent") or json.loads(body["content"][0]["text"])
+    return json.dumps({k: v for k, v in said.get("result", said).items() if k not in ("notes", "reminder", "status", "audit_id", "next")}, ensure_ascii=False)
+
+
 def covers(s: dict, host: str) -> bool:
     return s["args"].get("image") in (None, host)
 
@@ -1485,54 +1493,90 @@ def noted(e: dict, **more) -> dict:
     return {"status": "saved", "id": e["id"], **{k: v for k, v in more.items() if v}}
 
 
+class Event(Given):
+    what: Annotated[str, Field(min_length=10, max_length=500, description="One thing that happened, in one plain sentence")]
+    phase: Annotated[Literal[casememory.PHASES], Field(description="normal_activity: admins, updates, responders. Save those too when they could be mistaken for the attacker")]
+    basis: Annotated[Basis, Field(description="recorded: a record says exactly this. indicated: a record shows something close. inferred: you reasoned it")]
+    refs: Annotated[list[str], Field(max_length=20, description="Records that show it, the most direct first. Time and host come from the first")] = []
+    run: Annotated[str | None, Field(description="No refs, because you worked on files: the rir-run id whose output shows it")] = None
+    shown: Annotated[str | None, Field(min_length=6, max_length=500, description="With run: the words copied exactly from its output")] = None
+    at: Annotated[str | None, Field(description="With run: the time, ISO 8601 UTC")] = None
+    host: Annotated[str | None, Field(max_length=100, description="With run: which machine")] = None
+    gap: Annotated[str | None, Field(max_length=500, description="indicated or inferred: what the record doesn't say, or your steps")] = None
+    replaces: Replaces = None
+    why_changed: WhyChanged = None
+
+
+class Check(Given):
+    looked_for: Annotated[str, Field(min_length=10, max_length=300, description="What you looked for, e.g. 'Run keys that start the malware'")]
+    host: Annotated[str, Field(min_length=2, max_length=100, description="One host, by its label in case_status")]
+    result: Annotated[Literal["nothing", "found", "could_not_tell"], Field(description="nothing: you saw everything the search matched, and it wasn't there. could_not_tell: missing, cut off or unreadable. found: save the events too")]
+    cannot_show: Annotated[str, Field(min_length=10, max_length=500, description="What this search would miss: other places, encodings, times, artifacts that weren't collected")]
+    searches: Annotated[list[str], Field(max_length=20, description="audit_ids of the searches")] = []
+    runs: Runs = []
+    control: Annotated[str | None, Field(description="Shows the search works: audit_id or run id of the same search for something you know is there. It can be the same search or run, if that one also shows the known thing. Without it, 'nothing' is kept as unproven")] = None
+    control_shown: Annotated[str | None, Field(min_length=4, max_length=300, description="The known thing, copied exactly from what the control printed. Needed if the control is the same search or run")] = None
+    replaces: Replaces = None
+    why_changed: WhyChanged = None
+
+
+def save_each(items: list, save) -> dict:
+    """Save what can be saved. One wrong entry doesn't lose the others."""
+    out = []
+    for n, x in enumerate(items, 1):
+        try:
+            out.append(save(x))
+        except Refused as e:
+            out.append({"status": "refused", "entry": n, "note": str(e)})
+        except Exception as e:
+            if done := [o["id"] for o in out if "id" in o]:
+                raise Broke(f"Entry {n} failed. Already saved before it, so don't send them again: {', '.join(done)}. {exact(e)}")
+            raise
+    bad = sum(o["status"] == "refused" for o in out)
+    return {"status": "saved" if not bad else "refused" if bad == len(out) else "partly_saved", "entries": out, **({"next": "Fix and resend only the refused entries."} if 0 < bad < len(out) else {})}
+
+
 @tool(ADD)
-def remember_event(what: Annotated[str, Field(min_length=10, max_length=500, description="One thing that happened, in one plain sentence")],
-                   phase: Annotated[Literal[casememory.PHASES], Field(description="normal_activity: admins, updates, responders. Save those too when they could be mistaken for the attacker")],
-                   basis: Annotated[Basis, Field(description="recorded: a record says exactly this. indicated: a record shows something close. inferred: you reasoned it")],
-                   refs: Annotated[list[str], Field(max_length=20, description="Records that show it, the most direct first. Time and host come from the first")] = [],
-                   run: Annotated[str | None, Field(description="No refs, because you worked on files: the rir-run id whose output shows it")] = None,
-                   shown: Annotated[str | None, Field(min_length=6, max_length=500, description="With run: the words copied exactly from its output")] = None,
-                   at: Annotated[str | None, Field(description="With run: the time, ISO 8601 UTC")] = None,
-                   host: Annotated[str | None, Field(max_length=100, description="With run: which machine")] = None,
-                   gap: Annotated[str | None, Field(max_length=500, description="indicated or inferred: what the record doesn't say, or your steps")] = None,
-                   replaces: Replaces = None, why_changed: WhyChanged = None) -> dict:
-    """Put one event on the case's shared timeline as soon as a record shows it. This is the case's memory: it outlives a long session,
-    and teammates and later sessions start from it. For what you concluded, use record_finding."""
+def remember_event(events: Annotated[list[Event], Field(min_length=1, max_length=25)]) -> dict:
+    """Put events on the case's shared timeline as soon as records show them, all the new ones in one call. This is the case's memory: it outlives
+    a long session, and teammates and later sessions start from it. For what you concluded, use record_finding."""
     case, _ = caller()
-    if bool(refs) == bool(run):
+    return save_each(events, lambda e: save_event(case, e))
+
+
+def save_event(case: str, e: Event) -> dict:
+    if bool(e.refs) == bool(e.run):
         raise Refused("An event needs evidence: either refs, or run with shown.")
-    if basis != "recorded" and len(gap or "") < 10:
-        raise Refused(f"Marked {basis}. Say in gap " + ("what the record doesn't say." if basis == "indicated" else "how you reasoned it."))
-    if refs:
-        if at or host or shown:
+    if e.basis != "recorded" and len(e.gap or "") < 10:
+        raise Refused(f"Marked {e.basis}. Say in gap " + ("what the record doesn't say." if e.basis == "indicated" else "how you reasoned it."))
+    if e.refs:
+        if e.at or e.host or e.shown:
             raise Refused("With refs, the time and host come from the record. Leave out at, host and shown.")
-        cited = check_refs(refs)
+        cited = check_refs(e.refs)
         source = {"records": [{k: r[k] for k in ("ref", "audit_id", "image", "at", "kind", "sha256")} for r in cited], "at": cited[0]["at"], "host": cited[0]["image"], "time_from": "record", "run": None, "shown": None}
     else:
-        if not shown or not host:
+        if not e.shown or not e.host:
             raise Refused("With run, also give shown (the exact words from its output) and host.")
-        r = run_said(case, run)
-        if not there(shown.strip(), r["printed"].lower()):
-            raise Refused(f"Those words aren't in the output of {run}. Copy them exactly, or cite the run that printed them.")
-        source = {"records": [], "at": when(at) if at else None, "host": host, "time_from": "agent", "run": run, "shown": shown.strip()}
-    e = casememory.keep("event", {"what": what, "phase": phase, "basis": basis, "gap": gap, **source}, replaces, why_changed)
-    if e.get("already"):
-        return {"status": "already_saved", "id": e["id"], "note": f"{e['agent']} saved this record under {phase}: {e['what'][:200]}. To correct it, pass replaces."}
-    return noted(e, at=e["at"], host=e["host"])
+        r = run_said(case, e.run)
+        if not there(e.shown.strip(), r["printed"].lower()):
+            raise Refused(f"Those words aren't in the output of {e.run}. Copy them exactly, or cite the run that printed them.")
+        source = {"records": [], "at": when(e.at) if e.at else None, "host": e.host, "time_from": "agent", "run": e.run, "shown": e.shown.strip()}
+    kept = casememory.keep("event", {"what": e.what, "phase": e.phase, "basis": e.basis, "gap": e.gap, **source}, e.replaces, e.why_changed)
+    if kept.get("already"):
+        return {"status": "already_saved", "id": kept["id"], "note": f"{kept['agent']} saved this under {e.phase}: {kept['what'][:200]}. To correct it, pass replaces."}
+    return noted(kept, at=kept["at"], host=kept["host"])
 
 
 @tool(ADD)
-def remember_check(looked_for: Annotated[str, Field(min_length=10, max_length=300, description="What you looked for, e.g. 'Run keys that start the malware'")],
-                   host: Annotated[str, Field(min_length=2, max_length=100, description="One host, by its label in case_status")],
-                   result: Annotated[Literal["nothing", "found", "could_not_tell"], Field(description="nothing: you saw everything the search matched, and it wasn't there. could_not_tell: missing, cut off or unreadable. found: save the events too")],
-                   cannot_show: Annotated[str, Field(min_length=10, max_length=500, description="What this search would miss: other places, encodings, times, artifacts that weren't collected")],
-                   searches: Annotated[list[str], Field(max_length=20, description="audit_ids of the searches")] = [],
-                   runs: Runs = [],
-                   control: Annotated[str | None, Field(description="Shows the search works: audit_id of the same search for something you know is there, or such a run id. Without it, 'nothing' is kept as unproven")] = None,
-                   replaces: Replaces = None, why_changed: WhyChanged = None) -> dict:
-    """Remember where you looked and what that proves, most of all when you found nothing. The server checks that the search showed everything
-    it matched, because a cut-off list can't prove something isn't there."""
+def remember_check(checks: Annotated[list[Check], Field(min_length=1, max_length=25)]) -> dict:
+    """Remember where you looked and what that proves, most of all when you found nothing. Send all the new ones in one call, one for each host.
+    The server checks that the search showed everything it matched, because a cut-off list can't prove something isn't there."""
     case, _ = caller()
+    return save_each(checks, lambda c: save_check(case, c))
+
+
+def save_check(case: str, c: Check) -> dict:
+    looked_for, host, result, cannot_show, searches, runs, control, seen = c.looked_for, c.host, c.result, c.cannot_show, c.searches, c.runs, c.control, (c.control_shown or "").strip()
     if not searches and not runs and result != "could_not_tell":
         raise Refused("Cite the searches or runs this rests on.")
     looked, scripts = [how_much(case, s) for s in check_searches(case, searches)], [run_said(case, r) for r in dict.fromkeys(runs)]
@@ -1544,34 +1588,41 @@ def remember_check(looked_for: Annotated[str, Field(min_length=10, max_length=30
         if bad := next((r for r in scripts if r["exit_code"] or r["cut_off"]), None):
             raise Refused(f"{bad['run']} " + ("ended in an error" if bad["exit_code"] else "printed more than was kept") + ", so it can't show that nothing is there. Fix and rerun it, or save this as could_not_tell.")
     if control:
-        if control in [*searches, *runs]:
-            raise Refused("The control has to be another search: the same one, for something you know is there.")
-        if control.startswith("R-"):
-            c = run_said(case, control)
+        same = control in [*searches, *runs]
+        if same and not seen:
+            raise Refused(f"{control} is the search itself. If it also shows something you know is there, copy that into control_shown. If not, run it again for something you know is there, and pass that one as control.")
+        if seen:
+            said = run_said(case, control)["printed"] if control.startswith("R-") else came_back(case, control)
+            if not there(seen, said.lower()):
+                raise Refused(f"{seen[:100]!r} isn't in what {control} showed. Copy it exactly.")
+        if same:
+            pass                                      # it showed the known thing, and it has passed the checks above
+        elif control.startswith("R-"):
+            k = run_said(case, control)
             if not scripts:
                 raise Refused("A run can only be the control for a run.")
-            if c["exit_code"] or not c["printed"].strip():
+            if k["exit_code"] or not k["printed"].strip():
                 raise Refused(f"{control} printed nothing or ended in an error, so it doesn't show the search works.")
-            if c["script"] not in {r["script"] for r in scripts}:
-                raise Refused(f"{control} ran {c['script']}, not the script this check rests on. Run the same script for something you know is there.")
+            if k["script"] not in {r["script"] for r in scripts}:
+                raise Refused(f"{control} ran {k['script']}, not the script this check rests on. Run the same script for something you know is there, or cite one run that shows both, with control_shown.")
         else:
-            c = how_much(case, check_searches(case, [control])[0])
+            k = how_much(case, check_searches(case, [control])[0])
             if not looked:
                 raise Refused("A search can only be the control for a search.")
-            if not c["matched"]:
+            if not k["matched"]:
                 raise Refused(f"The control {control} matched nothing itself, so it doesn't show the search works. Check the field with describe_data.")
-            if not covers(c, host):
+            if not covers(k, host):
                 raise Refused(f"The control {control} was on another host, not {host}.")
-            if c["tool"] not in {s["tool"] for s in looked}:
-                raise Refused(f"The control used {c['tool']}, which none of these searches did.")
-            if untested := set().union(*(fields_in(s["args"].get("query")) for s in looked if s["tool"] == "run_query")) - fields_in(c["args"].get("query")):
+            if k["tool"] not in {s["tool"] for s in looked}:
+                raise Refused(f"The control used {k['tool']}, which none of these searches did.")
+            if untested := set().union(*(fields_in(s["args"].get("query")) for s in looked if s["tool"] == "run_query")) - fields_in(k["args"].get("query")):
                 raise Refused(f"The control never looked in {', '.join(sorted(untested)[:5])}, so it doesn't show that searching there works. Use the same query with a value you know is there.")
     proven = result == "nothing" and bool(control)
     limits = list(dict.fromkeys(x for s in looked for x in s["limits"]))[:6]
-    verdict = {"nothing": "NOT FOUND, and a control shows the search works" if proven else "not found, UNPROVEN: no control", "found": "found", "could_not_tell": "COULD NOT TELL"}[result]
-    e = casememory.keep("check", {"looked_for": looked_for, "host": host, "result": result, "proven": proven, "verdict": verdict, "cannot_show": "; ".join([cannot_show, *limits]), "control": control,
-                              "searches": [{k: s[k] for k in ("audit_id", "tool", "args", "matched")} for s in looked], "runs": [r["run"] for r in scripts]}, replaces, why_changed)
-    return noted(e, verdict=verdict, limits_added_by_the_server=limits, next="" if proven or result != "nothing" else "Run the same search for something you know is there, then save this again with control and replaces.")
+    verdict = {"nothing": (f"NOT FOUND, and the same search did show {seen[:80]!r}" if same else "NOT FOUND, and a control shows the search works") if proven else "not found, UNPROVEN: no control", "found": "found", "could_not_tell": "COULD NOT TELL"}[result]
+    e = casememory.keep("check", {"looked_for": looked_for, "host": host, "result": result, "proven": proven, "verdict": verdict, "cannot_show": "; ".join([cannot_show, *limits]), "control": control, "control_shown": seen or None,
+                              "searches": [{k: s[k] for k in ("audit_id", "tool", "args", "matched")} for s in looked], "runs": [r["run"] for r in scripts]}, c.replaces, c.why_changed)
+    return noted(e, verdict=verdict, limits_added_by_the_server=limits, next="" if proven or result != "nothing" else "Run the same search for something you know is there, then save this again with control and replaces. If this one already shows such a thing, add control_shown.")
 
 
 @tool(ADD)

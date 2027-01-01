@@ -449,6 +449,18 @@ Severity: **high** can lead to a wrong conclusion or an unsafe approval, **mediu
 - **Remaining limits:** a restart of the machine still ends the agent; `rir --continue` picks up its last conversation. tmux ends at logout if an administrator set `KillUserProcesses=yes`, which Ubuntu and Debian don't.
 - **Test:** `lab/test_rir_tmux.sh`, on Ubuntu 24.04 and 22.04 and Debian 12, with a stand-in for the agent. Not yet tried with Claude Code on a real agent machine
 
+### RIR-120 Case memory was filled too late, and refused good checks (medium, fixed, not yet tried by a real agent)
+
+- **Seen:** on 31 December 2026, in four runs with memory. Both plaso runs saved nothing in the first half of their work. 34 of 75 checks were refused, mostly because one script printed both the search and a known normal entry. Each entry took its own call, so one run made 156 calls against 72 without memory. Where the runs can be compared, memory cost 20 to 45% more, and the answers were no better.
+- **Fix:** `remember_event` and `remember_check` take a list, and check each entry on its own. A search or script can be its own control, with `control_shown` copied from its output. `call-log.py` counts commands and, through the hook, reminds the agent after every 12 without saving.
+- **Remaining limits:** the server can't judge whether `control_shown` comes from the same part of a script as the search. The reminder is advice. It doesn't reach Codex, which has no hook. Whether memory helps a new session take over hasn't been measured.
+- **Test:** `test_one_search_can_be_its_own_control`, `test_memory_saves_many_at_once`, `test_scripts_without_saving_get_a_reminder`, `test_the_hook_passes_a_reminder_on_and_still_blocks`
+
+### RIR-119 The server tests only worked in 2026 (medium, fixed)
+
+- **Seen:** at midnight UTC on 1 January 2027. `case.py` rightly numbered new cases `ir-2027-…`, but the tests looked for `ir-2026-0001`, so all of them failed. GitHub's tests would have failed on any push.
+- **Fix:** the tests take the year from the clock. RocketIR itself was not affected.
+
 ### RIR-118 Agents were asked for more payload detail than a case needs (medium, rule added, not yet tried by a real agent)
 
 - **Seen:** on 31 December 2026 the model's own safeguards stopped two Sonnet 5.6 runs, one of them while it was starting its report. The comparison prompt said "decode anything encoded", and the PowerShell playbook asked what a command did "once decoded". The stop gives no reason, so a link to payload detail is likely, not proven.

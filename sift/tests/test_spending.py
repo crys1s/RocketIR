@@ -55,6 +55,26 @@ class T(unittest.TestCase):
         self.assertEqual(m.came_back({"hook_event_name": "PostToolUseFailure", "error": "e" * 900}), {"output_bytes": 900, "error": "e" * 500}); self.assertIn("error", m.came_back({"hook_event_name": "PostToolUseFailure"}))
         self.assertLessEqual(len(json.dumps(m.came_back({"hook_event_name": "PostToolUseFailure", "error": "\u00e9" * 900})["error"])), 800)
 
+    def test_scripts_without_saving_get_a_reminder(self):
+        spec = importlib.util.spec_from_file_location("call_log", Path(__file__).parent.parent / "call-log.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+        did = lambda tool, who="ann", **k: m.reminder(who, {"hook_event_name": "PostToolUse", "tool_name": tool, "session_id": "s1", **k})
+        self.assertFalse(any(did("Bash") for _ in range(11))); self.assertIsNone(did("Read")); self.assertIsNone(did("Bash", "bob")); self.assertIsNone(did("Bash", agent_type="finding-skeptic")); self.assertIsNone(did("Bash", hook_event_name="PreToolUse"))
+        self.assertIn("12 commands", did("Bash")); self.assertIsNone(did("Bash")); did("mcp__rocketir__remember_event"); self.assertFalse(any(did("Bash") for _ in range(11))); self.assertTrue(did("Bash"))
+        self.assertFalse(any(did("Bash") for _ in range(11))); self.assertIn("24 commands", did("Bash"))
+
+    def test_the_hook_passes_a_reminder_on_and_still_blocks(self):
+        import socket, subprocess, threading
+        hook, path = Path(__file__).parent.parent / "audit-hook.py", str(self.d / "s")
+        def ask(answer):
+            s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen()
+            def serve():
+                c, _ = s.accept()
+                while c.recv(4096): pass
+                c.sendall(answer); c.close()
+            t = threading.Thread(target=serve); t.start(); p = subprocess.run([sys.executable, str(hook)], input=b"{}", capture_output=True, env={"RIR_CALL_LOG": path}); t.join(); s.close(); os.unlink(path); return p
+        p = ask(b"note Save it"); self.assertEqual(p.returncode, 0); self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"], {"hookEventName": "PostToolUse", "additionalContext": "Save it"})
+        self.assertEqual((ask(b"ok").returncode, ask(b"ok").stdout), (0, b"")); self.assertEqual(ask(b"no spent").returncode, 2); self.assertEqual(ask(b"").returncode, 2); self.assertFalse(json.loads(ask(b"stop spent").stdout)["continue"])
+
 
 if __name__ == "__main__":
     unittest.main()

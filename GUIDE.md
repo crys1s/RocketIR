@@ -286,10 +286,11 @@ A long investigation outgrows any one conversation. The server keeps what the ca
 | Entry | Holds | The server checks |
 |---|---|---|
 | Event (`remember_event`) | One thing that happened: phase, basis and source | The record exists and an agent saw it. Time and host come from the record. From a script, the quoted words must be in its saved output, and the time is marked as given by the agent |
-| Check (`remember_check`) | Where someone looked, and what that can't show | "Nothing" is refused if the search was cut off, was on another host or ended in an error. It stays unproven until a control search, in the same fields, finds something known |
+| Check (`remember_check`) | Where someone looked, and what that can't show | "Nothing" is refused if the search was cut off, was on another host or ended in an error. It stays unproven until a control search, in the same fields, finds something known. One search or script can be its own control, if the agent copies the known thing from its output |
 | Theory (`remember_theory`) | An explanation, with entries for and against it, and what would prove it wrong | "Likely" needs support and an attempt to disprove it. It can't rest on another theory |
 
 `recall` returns a short overview, or the entries that match a word, phase, host or kind. What doesn't fit is counted, not dropped in silence.
+Agents save several entries in one call, and a wrong one doesn't lose the rest. On the agent machine, the call log reminds an agent after every 12 commands without saving.
 Nothing is deleted: `withdraw_memory` and `replaces` stop an entry from counting, and theories that rested on it are marked to look at again.
 Read it yourself at `/srv/rir/exports/<case>/case_memory.md`. These are agents' working notes. Only you can turn a finding into a case finding.
 
@@ -370,7 +371,7 @@ Evidence text that starts with `=` stays text in Excel. If you save a sheet as C
 
 Claude Code sends only the names of MCP tools and fetches a description when the model asks for that tool. On top of that:
 
-- Seven tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval`, `log_reasoning`, `recall` and `remember_event`. Together they are about 12,300 characters.
+- Seven tools are always loaded: `case_status`, `run_query`, `ask_investigator`, `ask_approval`, `log_reasoning`, `recall` and `remember_event`. Together they are about 12,500 characters.
 - 14 of Claude Code's own tools that this work never uses are denied by name, which also removes their descriptions.
 
 Measured with Claude Code 2.1.358, before the last four of those were added: about 19,000 characters of tool descriptions at the start of a session, against roughly 49,000

@@ -18,6 +18,9 @@ try:
         why = answer[5:].decode()
         print(json.dumps({"continue": False, "stopReason": why, "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
         sys.exit(0)
+    if answer.startswith(b"note "):              # written down, and something to tell the agent
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": answer[5:].decode()}}))
+        sys.exit(0)
     if answer != b"ok":
         raise OSError("not written")
 except Exception as e:

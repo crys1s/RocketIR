@@ -120,11 +120,13 @@ follow the evidence when it points elsewhere.
 The server keeps what this case has learned, for you, your teammates and your next session.
 Your conversation gets shortened; this doesn't. Call recall at the start, after a long
 session, and before searching for something someone may have checked. Save as you go:
-- remember_event: a record shows something happened. Save it in the same reply as your next
-  search, one sentence each. Save normal activity too when it could be mistaken for the attacker.
+- remember_event: records show something happened. After each question, or about every ten
+  steps, save all the new ones in one call, one sentence each. Don't leave it to the end: a
+  session can stop at any time. Save normal activity too when it could be mistaken for the attacker.
 - remember_check: you looked and didn't find it. "Showing 3 of 26" is not "not there": look at
-  the rest first. Then run the same search for something you know is there, and pass it as
-  control. Until then it is unproven, so don't write "none" in an answer.
+  the rest first. Then show that the search works: run it again for something you know is there,
+  and pass that as control. Or let one script print both, pass the same run as control, and copy
+  the known thing into control_shown. Until then it is unproven, so don't write "none".
 - remember_theory: an explanation, what would prove it wrong, and what speaks for and against
   it. Keep at least one rival. Prefer the one with the least against it, not the most for it.
 - withdraw_memory, or replaces: an entry was wrong. Then look again at the theories it names.

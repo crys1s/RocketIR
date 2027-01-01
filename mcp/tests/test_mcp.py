@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "ingest"), str(ROOT / "ingest/tests"), str(ROOT / "mcp"), str(ROOT / "report")]
 D = Path(tempfile.mkdtemp())
 s = socket.socket(); s.bind(("127.0.0.1", 0)); PORT = s.getsockname()[1]; s.close()
-LAB, OTHER, GONE, FLEET = "ir-2026-0001", "ir-2026-0002", "ir-2026-0003", "ir-2026-0004"
+LAB, OTHER, GONE, FLEET = (f"ir-{time.gmtime().tm_year}-{n:04d}" for n in range(1, 5))      # case.py numbers cases by the year
 for d in (f"state/{LAB}", f"state/{OTHER}", f"state/{FLEET}", "img3", "out3", "exports", "findings", "audit", "secrets/mcp", "evidence", "processed", "img", "out", "img2", "out2"):
     (D / d).mkdir(parents=True)
 os.environ.update(RIR_STATE=f"{D}/state", RIR_EXPORTS=f"{D}/exports", RIR_FINDINGS=f"{D}/findings", RIR_AUDIT=f"{D}/audit",
@@ -651,8 +651,11 @@ class T(unittest.TestCase):
         body = dict(command=[name], script_name=name, script="x", script_sha256=hashlib.sha256(b"x").hexdigest(), stdout=out, stderr="", exit_code=code, seconds=0.1, inputs=[])
         return self.web("/runs", tok or self.tok, body)[1]["id"]
 
+    def event(self, tok=None, **k): return self.call("remember_event", tok, events=[k])["entries"][0]
+    def check(self, tok=None, **k): return self.call("remember_check", tok, checks=[k])["entries"][0]
+
     def test_memory_events(self):
-        E = lambda tok=None, **k: self.call("remember_event", tok, **{"what": "Admin logged on over RDP from outside", "phase": "initial_access", "basis": "recorded", **k})
+        E = lambda tok=None, **k: self.event(tok, **{"what": "Admin logged on over RDP from outside", "phase": "initial_access", "basis": "recorded", **k})
         row = self.call("logons", logon_type=10)["rows"][0]; e = E(refs=[row["ref"]]); self.assertEqual((e["status"], e["host"]), ("saved", "DC01.E01")); self.assertEqual(e["at"][:19], row["@timestamp"][:19])      # from the record, not the agent
         again = E(self.maya, refs=[row["ref"]], what="The same logon in other words"); self.assertEqual((again["status"], again["id"]), ("already_saved", e["id"]))
         for bad, why in ((dict(), "needs evidence"), (dict(refs=["0" * 40]), "Not in this case"), (dict(refs=[row["ref"]], at="2020-01-01T00:00:00Z"), "come from the record"), (dict(refs=[row["ref"]], basis="inferred"), "how you reasoned")):
@@ -668,20 +671,43 @@ class T(unittest.TestCase):
 
     def test_memory_checks(self):
         Q = lambda **k: self.call("run_query", why="looking for it", image="DC01.E01", **k)["audit_id"]
-        C = lambda **k: self.call("remember_check", **{"looked_for": "A logon by someone called ghost", "host": "DC01.E01", "result": "nothing", "cannot_show": "Logons before the log starts", **k})
+        C = lambda **k: self.check(**{"looked_for": "A logon by someone called ghost", "host": "DC01.E01", "result": "nothing", "cannot_show": "Logons before the log starts", **k})
         user = lambda v: {"term": {"user": v}}; none, known = Q(query=user("ghost")), Q(query=user("admin")); self.assertIn("UNPROVEN", C(searches=[none])["verdict"]); self.assertIn("control shows", C(searches=[none], control=known)["verdict"])
         part = Q(query={"match_all": {}}, limit=3); r = C(searches=[part]); self.assertEqual(r["status"], "refused"); self.assertIn("Showing 3 of", r["note"]); self.assertIn("showed none", C(searches=[Q(query={"match_all": {}}, limit=0)])["note"])      # what fooled a real agent
         self.assertEqual(C(searches=[part], result="could_not_tell")["verdict"], "COULD NOT TELL"); self.assertIn("Cite the searches", C()["note"])
         self.assertIn("matched nothing itself", C(searches=[none], control=Q(query=user("nobody")))["note"]); self.assertIn("never looked in", C(searches=[none], control=Q(query={"term": {"event_id": 4624}}))["note"])
-        self.assertIn("another search", C(searches=[none], control=none)["note"]); self.assertIn("another host", C(searches=[none], host="WEB02.E01")["note"])
+        self.assertIn("is the search itself", C(searches=[none], control=none)["note"]); self.assertIn("another host", C(searches=[none], host="WEB02.E01")["note"])
         self.assertIn("which none of these", C(searches=[none], control=self.call("logons", image="DC01.E01")["audit_id"])["note"])
         late = self.call("logons", image="DC01.E01", start="2030-01-01T00:00:00Z")["audit_id"]; self.assertIn("looked only from 2030", str(C(searches=[late])["limits_added_by_the_server"]))
         empty, good, broken, other = self.script("0 rows\n"), self.script("5 rows\n"), self.script("", code=1), self.script("5 rows\n", name="other.py")
         self.assertIn("control shows", C(runs=[empty], control=good)["verdict"]); self.assertIn("ended in an error", C(runs=[broken])["note"]); self.assertIn("not the script", C(runs=[empty], control=other)["note"]); self.assertIn("more than was kept", C(runs=[self.script("x\n... cut at 1,000,000 bytes of 9,000,000")])["note"])
 
+    def test_one_search_can_be_its_own_control(self):
+        """Real agents print the whole list and the known normal entry with one script. 34 of 75 checks were refused for that."""
+        C = lambda **k: self.check(**{"looked_for": "A logon by someone called ghost", "host": "DC01.E01", "result": "nothing", "cannot_show": "Logons before the log starts", **k})
+        both = self.script("80 tasks read\nattacker tasks: 0\nknown: Optimize Start Menu <b>\n"); r = C(runs=[both], control=both, control_shown="Optimize Start Menu <b>"); self.assertIn("the same search did show", r["verdict"])
+        self.assertNotIn("<b>", (D / f"exports/{LAB}/case_memory.md").read_text()); self.assertNotIn("no control", str([x for x in self.call("recall")["what_we_ruled_out_or_could_not"] if r["id"] in x]))
+        self.assertIn("isn't in what", C(runs=[both], control=both, control_shown="VMware Tools")["note"]); self.assertIn("is the search itself", C(runs=[both], control=both)["note"])
+        broken = self.script("known: Optimize\n", code=1); self.assertIn("ended in an error", C(runs=[broken], control=broken, control_shown="Optimize")["note"])      # the same rules as before still hold
+        q = lambda v: self.call("run_query", why="looking for it", image="DC01.E01", query={"terms": {"user": v}}, fields=["user"], limit=50)["audit_id"]
+        self.assertIn("same search did show", C(searches=[q := q(["ghost", "admin"])], control=q, control_shown="admin")["verdict"]); self.assertIn("isn't in what", C(searches=[q], control=q, control_shown="ghost")["note"])
+        part = self.call("run_query", why="looking for it", image="DC01.E01", query={"match_all": {}}, limit=3)["audit_id"]; self.assertIn("Showing 3 of", C(searches=[part], control=part, control_shown="DC01.E01")["note"])
+
+    def test_memory_saves_many_at_once(self):
+        run_id = self.script("one alpha\ntwo bravo\n"); e = lambda shown, **k: {"what": "Something happened: " + shown, "phase": "execution", "basis": "recorded", "run": run_id, "shown": shown, "host": "DC01", **k}
+        r = self.call("remember_event", events=[e("one alpha"), e("three charlie"), e("two bravo")]); self.assertEqual(r["status"], "partly_saved"); self.assertEqual([x["status"] for x in r["entries"]], ["saved", "refused", "saved"]); self.assertEqual(r["entries"][1]["entry"], 2)
+        again = self.call("remember_event", events=[e("one alpha")]); self.assertEqual((again["entries"][0]["status"], again["entries"][0]["id"]), ("already_saved", r["entries"][0]["id"]))      # a resend doesn't double it
+        self.assertEqual(self.call("remember_event", events=[e("nope nope")])["status"], "refused")
+        import server
+        def save(x):
+            if x == 2: raise OSError("disk full")
+            return {"status": "saved", "id": "E-1"}
+        with self.assertRaises(server.Broke) as c: server.save_each([1, 2, 3], save)
+        self.assertIn("don't send them again: E-1", str(c.exception))
+
     def test_memory_theories(self):
-        ref = self.call("logons", logon_type=10, outcome="failure")["rows"][0]["ref"]; e = self.call("remember_event", what="A logon from outside failed", phase="credential_access", basis="recorded", refs=[ref])["id"]
-        q = self.call("run_query", why="looking for it", image="DC01.E01", query={"term": {"user": "ghost"}})["audit_id"]; c = self.call("remember_check", looked_for="Another way in, such as a web shell", host="DC01.E01", result="nothing", cannot_show="Anything not in the logs", searches=[q])["id"]
+        ref = self.call("logons", logon_type=10, outcome="failure")["rows"][0]["ref"]; e = self.event(what="A logon from outside failed", phase="credential_access", basis="recorded", refs=[ref])["id"]
+        q = self.call("run_query", why="looking for it", image="DC01.E01", query={"term": {"user": "ghost"}})["audit_id"]; c = self.check(looked_for="Another way in, such as a web shell", host="DC01.E01", result="nothing", cannot_show="Anything not in the logs", searches=[q])["id"]
         T = lambda **k: self.call("remember_theory", **{"statement": "The attacker guessed the password", "would_be_wrong_if": "The first logon came before the failures", "state": "likely", "why": "It fits the order of events", **k})
         for bad, why in ((dict(), "in supports"), (dict(supports=[e]), "tested_by"), (dict(supports=[e], tested_by=[e]), "only repeats"), (dict(supports=[e], against=[e], tested_by=[c]), "both for and against"), (dict(supports=["E-00000000"]), "Nothing called")):
             r = T(**bad); self.assertEqual(r["status"], "refused", bad); self.assertIn(why, r["note"])
@@ -691,8 +717,8 @@ class T(unittest.TestCase):
 
     def test_memory_without_a_loaded_index(self):
         t = token(GONE, "file"); known, none = self.script("4 Run values, 1 odd: coreupdate\n", t), self.script("0 rows\n", t)
-        e = self.call("remember_event", t, what="A Run value starts hidden PowerShell", phase="persistence", basis="recorded", run=known, shown="1 odd: coreupdate", host="DC01"); self.assertEqual(e["status"], "saved")
-        c = self.call("remember_check", t, looked_for="A scheduled task from the attacker", host="DC01", result="nothing", cannot_show="Deleted tasks", runs=[none], control=known); self.assertIn("control shows", c["verdict"])
+        e = self.event(t, what="A Run value starts hidden PowerShell", phase="persistence", basis="recorded", run=known, shown="1 odd: coreupdate", host="DC01"); self.assertEqual(e["status"], "saved")
+        c = self.check(t, looked_for="A scheduled task from the attacker", host="DC01", result="nothing", cannot_show="Deleted tasks", runs=[none], control=known); self.assertIn("control shows", c["verdict"])
         o = self.call("recall", t); self.assertIn("time unknown", str(o["what_happened"])); self.assertIn(c["id"], str(o["what_we_ruled_out_or_could_not"])); run("shut-off", GONE, "file")
 
     def test_memory_stays_short(self):

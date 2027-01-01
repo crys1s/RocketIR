@@ -15,6 +15,24 @@ SOCKET, LOG = "/run/rir/calls.sock", Path("/var/log/rir/calls.log")
 LARGEST = 32 * 1024 * 1024
 KEPT, PRICES = LOG.parent / "usage", spending.Prices(Path(__file__).with_name("prices.json"))
 meters, lock = {}, threading.Lock()
+REMIND_EVERY, unsaved = 12, {}                  # commands each session has run since it last saved anything
+SAVES = {"remember_event", "remember_check", "remember_theory", "withdraw_memory", "record_finding", "revise_finding", "log_reasoning"}
+
+
+def reminder(account: str, event: dict) -> str | None:
+    """The server reminds an agent that only searches. It can't see scripts, so this counts those. Helper agents don't keep the memory."""
+    if event.get("hook_event_name") != "PostToolUse" or event.get("agent_type"):
+        return None
+    who, tool = (account, str(event.get("session_id"))), str(event.get("tool_name", ""))
+    with lock:
+        if tool.removeprefix("mcp__rocketir__") in SAVES:
+            unsaved[who] = 0
+        elif tool == "Bash":
+            unsaved[who] = unsaved.get(who, 0) + 1
+            if unsaved[who] % REMIND_EVERY == 0:
+                return (f"{unsaved[who]} commands since you last saved anything to case memory. If this session stopped now, what you learned would be lost. Save it now, in one call each: "
+                        "remember_event with every event your output has shown, remember_check for what you looked for and didn't find. If nothing is new, carry on.")
+    return None
 
 
 def used(account: str, env: dict, session: str) -> tuple[dict, float]:
@@ -70,7 +88,7 @@ class Call(socketserver.StreamRequestHandler):
             f.write(line + "\n")
             f.flush()
             os.fsync(f.fileno())
-        self.wfile.write((b"stop " if spending.over(spent, env) and event["hook_event_name"] == "PreToolUse" else b"no ") + refused.encode() if refused else b"ok")
+        self.wfile.write((b"stop " if spending.over(spent, env) and event["hook_event_name"] == "PreToolUse" else b"no ") + refused.encode() if refused else b"note " + note.encode() if (note := reminder(account, event)) else b"ok")
 
 
 class Server(socketserver.ThreadingUnixStreamServer):

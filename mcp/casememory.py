@@ -55,7 +55,8 @@ def keep(kind: str, entry: dict, replaces: str | None = None, why_changed: str |
                 raise Refused("Say in why_changed what the old entry got wrong.")
         elif kind == "event":
             same = next((e for e in have.values() if e["kind"] == "event" and not e["gone"] and e["phase"] == entry["phase"] and e["records"]
-                         and {r["ref"] for r in e["records"]} == {r["ref"] for r in entry["records"]}), None)
+                         and {r["ref"] for r in e["records"]} == {r["ref"] for r in entry["records"]}
+                         or e["kind"] == "event" and not e["gone"] and e["run"] and all(e[k] == entry[k] for k in ("phase", "run", "shown", "at", "host"))), None)
             if same:
                 return {**same, "already": True}
         saved = board.add(case, "memory", {"kind": kind, "id": f"{kind[0].upper()}-{uuid.uuid4().hex[:8]}", "saved_at": now(), "agent": me, **entry,

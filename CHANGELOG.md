@@ -7,6 +7,14 @@ number in both issue files. A fix gets an entry here, and its status changes in 
 
 ## Not yet released
 
+### 1 January 2027: saving to case memory is easier
+
+- Agents save several events or checks in one call. `remember_event` takes `events` and `remember_check` takes `checks` (RIR-120).
+- One search or script can show both that something is missing and that the search works.
+- Agents are reminded after every 12 commands without saving.
+- The server tests work in any year (RIR-119).
+- **To update:** rebuild the host and run `setup-sift.sh` again on each agent machine, at the same time. An older agent machine keeps working, but gets no reminders.
+
 ### 31 December 2026: brief mention of malware
 
 - Agents give a malicious program's location, size, hash and what starts it. They no longer unpack payloads or explain how they work (RIR-118). See "Malicious payloads" in [GUIDE.md](GUIDE.md).
